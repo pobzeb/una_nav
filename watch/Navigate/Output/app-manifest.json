@@ -1,0 +1,24 @@
+{
+  "manifest_version": 1,
+  "type": [
+    "utility"
+  ],
+  "name": "Navigate",
+  "icon": "Resources/icon_60x60.png",
+  "binary": "Navigate_0.0.0-dev.uapp",
+  "appVersion": "0.0.0",
+  "minKernelVersion": "1.4.0",
+  "requiredHardware": [
+    "GPS"
+  ],
+  "stravaExport": false,
+  "id": "47FBEF6AD57622D9",
+  "supportsLaps": false,
+  "supportsDistance": false,
+  "supportsTrack": false,
+  "supportsHeartbeat": false,
+  "supportsElevation": false,
+  "supportsStep": false,
+  "supportsSpeed": "none",
+  "customMeasures": []
+}

@@ -1,0 +1,118 @@
+package com.relevantidea.watchnav
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+data class Place(val label: String, val position: LatLon)
+
+/**
+ * OpenRouteService (api.openrouteservice.org): address search and directions.
+ * The API key is the user's own, from their OpenRouteService account.
+ */
+class OrsClient(private val apiKey: String) {
+
+    class OrsException(message: String) : IOException(message)
+
+    private companion object {
+        const val BASE = "https://api.openrouteservice.org"
+        const val TIMEOUT_MS = 15_000
+        const val SEARCH_RESULTS = 6
+    }
+
+    /** Places matching [text], nearest to [near] first when given. */
+    suspend fun search(text: String, near: LatLon?): List<Place> = withContext(Dispatchers.IO) {
+        val q = StringBuilder("$BASE/geocode/search?size=$SEARCH_RESULTS")
+            .append("&text=").append(URLEncoder.encode(text, "UTF-8"))
+        if (near != null) q.append("&focus.point.lat=${near.lat}&focus.point.lon=${near.lon}")
+        parsePlaces(request(q.toString(), body = null))
+    }
+
+    /** A route from [from] to [to]. */
+    suspend fun route(profile: Profile, from: LatLon, to: LatLon): Route = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("coordinates", JSONArray().put(JSONArray().put(from.lon).put(from.lat))
+                .put(JSONArray().put(to.lon).put(to.lat)))
+            .put("instructions", true)
+            .put("units", "m")
+            .put("language", "en")
+        parseRoute(request("$BASE/v2/directions/${profile.orsName}/geojson", body.toString()))
+    }
+
+    private fun request(url: String, body: String?): String {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = TIMEOUT_MS
+            conn.readTimeout = TIMEOUT_MS
+            conn.setRequestProperty("Authorization", apiKey)
+            conn.setRequestProperty("Accept", "application/json, application/geo+json")
+            if (body != null) {
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            if (code !in 200..299) throw OrsException("OpenRouteService HTTP $code: ${errorMessage(text)}")
+            return text
+        } finally {
+            conn.disconnect()
+        }
+    }
+}
+
+/** Parsing of OpenRouteService responses, separate so it can be unit-tested. */
+fun parsePlaces(json: String): List<Place> {
+    val features = JSONObject(json).optJSONArray("features") ?: return emptyList()
+    return (0 until features.length()).mapNotNull { i ->
+        val f = features.getJSONObject(i)
+        val c = f.optJSONObject("geometry")?.optJSONArray("coordinates") ?: return@mapNotNull null
+        val label = f.optJSONObject("properties")?.optString("label").orEmpty()
+        Place(label.ifEmpty { "${c.getDouble(1)}, ${c.getDouble(0)}" }, LatLon(c.getDouble(1), c.getDouble(0)))
+    }
+}
+
+fun parseRoute(json: String): Route {
+    val feature = JSONObject(json).optJSONArray("features")?.optJSONObject(0)
+        ?: throw OrsClient.OrsException("no route in the response")
+    val coords = feature.getJSONObject("geometry").getJSONArray("coordinates")
+    val points = (0 until coords.length()).map { i ->
+        val c = coords.getJSONArray(i)
+        LatLon(c.getDouble(1), c.getDouble(0))
+    }
+    val props = feature.getJSONObject("properties")
+    val segments = props.getJSONArray("segments")
+    val steps = mutableListOf<Step>()
+    for (s in 0 until segments.length()) {
+        val jsSteps = segments.getJSONObject(s).optJSONArray("steps") ?: continue
+        for (i in 0 until jsSteps.length()) {
+            val st = jsSteps.getJSONObject(i)
+            steps += Step(
+                type = st.getInt("type"),
+                pointIndex = st.getJSONArray("way_points").getInt(0),
+                text = st.optString("instruction"),
+            )
+        }
+    }
+    if (points.size < 2 || steps.isEmpty()) throw OrsClient.OrsException("route has no steps")
+    val distance = props.optJSONObject("summary")?.optDouble("distance", 0.0) ?: 0.0
+    return Route(points, steps, distance)
+}
+
+private fun errorMessage(body: String): String = try {
+    val err = JSONObject(body).opt("error")
+    when (err) {
+        is JSONObject -> err.optString("message", body)
+        is String -> err
+        else -> body.take(200)
+    }
+} catch (e: Exception) {
+    body.take(200)
+}
