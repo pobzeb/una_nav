@@ -41,15 +41,28 @@ class OrsClient(private val apiKey: String) {
         parsePlaces(request(q.toString(), body = null))
     }
 
-    /** A route from [from] to [to]. */
-    suspend fun route(profile: Profile, from: LatLon, to: LatLon): Route = withContext(Dispatchers.IO) {
-        val body = JSONObject()
-            .put("coordinates", JSONArray().put(JSONArray().put(from.lon).put(from.lat))
-                .put(JSONArray().put(to.lon).put(to.lat)))
-            .put("instructions", true)
-            .put("units", "m")
-            .put("language", "en")
-        parseRoute(request("$DIRECTIONS_URL/${profile.orsName}/geojson", body.toString()))
+    /**
+     * A route from [from] to [to]. With [headingDeg] (the direction of travel, when driving or
+     * cycling) the route starts the way the user is going: without it the planner may assume the
+     * opposite direction, and its first turn is then the wrong way. If ORS can't route with the
+     * heading, the route is planned without it and [onHeadingRefused] says why.
+     */
+    suspend fun route(
+        profile: Profile, from: LatLon, to: LatLon, headingDeg: Int? = null,
+        onHeadingRefused: (String) -> Unit = {},
+    ): Route =
+        withContext(Dispatchers.IO) {
+            val url = "$DIRECTIONS_URL/${profile.orsName}/geojson"
+            val heading = headingDeg.takeIf { profile != Profile.WALK }   // on foot you just turn round
+            if (heading != null) {
+                try {
+                    return@withContext parseRoute(request(url, routeRequest(from, to, heading).toString()))
+                } catch (e: OrsException) {
+                    // e.g. no road within reach that runs this way: plan without the heading
+                    onHeadingRefused(e.message.orEmpty())
+                }
+            }
+            parseRoute(request(url, routeRequest(from, to, null).toString()))
     }
 
     private fun request(url: String, body: String?): String {
@@ -77,6 +90,26 @@ class OrsClient(private val apiKey: String) {
 }
 
 /** Parsing of OpenRouteService responses, separate so it can be unit-tested. */
+/** The directions request: start and end, and the start's bearing filter when [headingDeg] is given. */
+fun routeRequest(from: LatLon, to: LatLon, headingDeg: Int?): JSONObject {
+    val body = JSONObject()
+        .put("coordinates", JSONArray().put(JSONArray().put(from.lon).put(from.lat))
+            .put(JSONArray().put(to.lon).put(to.lat)))
+        .put("instructions", true)
+        .put("units", "m")
+        .put("language", "en")
+    if (headingDeg != null) {
+        // [bearing, allowed deviation] per waypoint; an empty pair leaves the destination free.
+        // The server passes the bearing to GraphHopper as the start heading for every profile
+        // (the API schema calls it cycling-only, the code does not), and ignores the deviation.
+        body.put("bearings", JSONArray().put(JSONArray().put(headingDeg).put(HEADING_DEVIATION_DEG)).put(JSONArray()))
+    }
+    return body
+}
+
+/** How far the road at the start may differ from the direction of travel. */
+const val HEADING_DEVIATION_DEG = 45
+
 fun parsePlaces(json: String): List<Place> {
     val features = JSONObject(json).optJSONArray("features") ?: return emptyList()
     return (0 until features.length()).mapNotNull { i ->

@@ -44,7 +44,7 @@ Written by the watch when its navigation state changes, and every 15 s while
 off route. The phone reads it every few seconds.
 
 ```text
-NAVSTATUS 1 <routeId> <state> <step> <lat> <lon>
+NAVSTATUS 1 <routeId> <state> <step> <lat> <lon> <heading>
 ```
 
 | Field | Meaning |
@@ -53,6 +53,7 @@ NAVSTATUS 1 <routeId> <state> <step> <lat> <lon>
 | `state` | `idle` (no route), `nofix` (route loaded, waiting for GPS), `on` (on route), `off` (off route), `arrived`. |
 | `step` | Index of the next maneuver. |
 | `lat`, `lon` | Last GPS fix, or `0 0` if none. |
+| `heading` | Direction of travel from the watch's last fixes, in degrees clockwise from north (0–359), or `-1` when unknown (standing still, or no fix). The phone plans a reroute that starts this way. Older watch apps leave the field out. |
 
 When `state` is `off` and `routeId` matches the route it sent, the phone fetches
 a new route from `lat lon` to the destination and writes it.

@@ -59,6 +59,7 @@ class NavService : Service() {
         private const val EXTRA_DEST_LON = "destLon"
         private const val EXTRA_FROM_LAT = "fromLat"
         private const val EXTRA_FROM_LON = "fromLon"
+        private const val EXTRA_FROM_HEADING = "fromHeading"
         private const val EXTRA_SEND_MAP = "sendMap"
         private const val ACTION_STOP = "stop"
 
@@ -73,13 +74,16 @@ class NavService : Service() {
         private const val PRIORITY_SETTLE_MS = 500L
         /** The last map sent, kept on the phone (app storage) so it can be checked with tools/maptiles. */
         private const val MAP_COPY = "routemap-last.bin"
+        /** The last routes sent, kept on the phone (app storage) for checking. */
+        private const val ROUTE_COPIES = "routes"
+        private const val ROUTE_COPIES_KEPT = 10
 
         private val _state = MutableStateFlow(NavUiState())
         val state: StateFlow<NavUiState> = _state
 
         fun start(
             context: Context, deviceAddress: String, apiKey: String, profile: Profile, units: Units,
-            destination: Place, from: LatLon, sendMap: Boolean,
+            destination: Place, from: LatLon, headingDeg: Int?, sendMap: Boolean,
         ) {
             val i = Intent(context, NavService::class.java)
                 .putExtra(EXTRA_DEVICE, deviceAddress)
@@ -91,6 +95,7 @@ class NavService : Service() {
                 .putExtra(EXTRA_DEST_LON, destination.position.lon)
                 .putExtra(EXTRA_FROM_LAT, from.lat)
                 .putExtra(EXTRA_FROM_LON, from.lon)
+                .putExtra(EXTRA_FROM_HEADING, headingDeg ?: -1)
                 .putExtra(EXTRA_SEND_MAP, sendMap)
             context.startForegroundService(i)
         }
@@ -125,6 +130,7 @@ class NavService : Service() {
             LatLon(intent.getDoubleExtra(EXTRA_DEST_LAT, 0.0), intent.getDoubleExtra(EXTRA_DEST_LON, 0.0)),
         )
         val from = LatLon(intent.getDoubleExtra(EXTRA_FROM_LAT, 0.0), intent.getDoubleExtra(EXTRA_FROM_LON, 0.0))
+        val fromHeading = intent.getIntExtra(EXTRA_FROM_HEADING, -1).takeIf { it in 0..359 }
         session?.cancel()
         session = scope.launch {
             runSession(
@@ -132,7 +138,7 @@ class NavService : Service() {
                 OrsClient(intent.getStringExtra(EXTRA_KEY).orEmpty()),
                 Profile.valueOf(intent.getStringExtra(EXTRA_PROFILE) ?: Profile.WALK.name),
                 Units.valueOf(intent.getStringExtra(EXTRA_UNITS) ?: Units.IMPERIAL.name),
-                destination, from, intent.getBooleanExtra(EXTRA_SEND_MAP, true),
+                destination, from, fromHeading, intent.getBooleanExtra(EXTRA_SEND_MAP, true),
             )
         }
         return START_NOT_STICKY
@@ -148,7 +154,7 @@ class NavService : Service() {
 
     private suspend fun runSession(
         address: String, ors: OrsClient, profile: Profile, units: Units, destination: Place, from: LatLon,
-        sendMap: Boolean,
+        fromHeading: Int?, sendMap: Boolean,
     ) {
         _state.update {
             NavUiState(running = true, destination = destination.label, status = "Planning route",
@@ -210,10 +216,12 @@ class NavService : Service() {
             return routeId
         }
 
-        suspend fun plan(origin: LatLon, why: String): Boolean = try {
-            val route = ors.route(profile, origin, destination.position)
-            pending = WatchFiles.encodeRoute(nextId(), route, profile, units)
-            log("$why: ${route.steps.size} steps, ${route.distanceM.toInt()} m")
+        suspend fun plan(origin: LatLon, heading: Int?, why: String): Boolean = try {
+            val route = ors.route(profile, origin, destination.position, heading) { why -> log("heading not used: $why") }
+            val text = WatchFiles.encodeRoute(nextId(), route, profile, units)
+            pending = text
+            keepRouteCopy(routeId, heading, text)
+            log("$why: ${route.steps.size} steps, ${route.distanceM.toInt()} m" + (heading?.let { ", heading $it°" } ?: ""))
             if (sendMap) buildMap(routeId, route)
             true
         } catch (e: Exception) {
@@ -221,7 +229,7 @@ class NavService : Service() {
             false
         }
 
-        if (!plan(from, "route")) {
+        if (!plan(from, fromHeading, "route")) {
             fail("could not plan the route")
             return
         }
@@ -265,7 +273,7 @@ class NavService : Service() {
                         val at = status.position
                         if (at != null && now - lastRerouteAt >= REROUTE_MIN_GAP_MS) {
                             lastRerouteAt = now
-                            plan(at, "reroute")
+                            plan(at, status.headingDeg, "reroute")
                         }
                     }
                     else -> setStatus("Watch is idle")
@@ -346,6 +354,20 @@ class NavService : Service() {
         if (_state.value.status == text) return
         _state.update { it.copy(status = text) }
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text))
+    }
+
+    /**
+     * Keep the last few routes sent, in the app's own storage, so a route that seemed wrong can be
+     * looked at afterwards (adb pull, then tools/maptiles). The heading used goes in the name.
+     */
+    private fun keepRouteCopy(id: Long, heading: Int?, text: String) {
+        try {
+            val dir = File(getExternalFilesDir(null), ROUTE_COPIES).apply { mkdirs() }
+            File(dir, "route-$id" + (heading?.let { "-heading$it" } ?: "") + ".txt").writeText(text)
+            dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(ROUTE_COPIES_KEPT)?.forEach { it.delete() }
+        } catch (e: Exception) {
+            // only for checking afterwards; navigation does not depend on it
+        }
     }
 
     private fun setMap(text: String) {

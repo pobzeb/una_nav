@@ -30,7 +30,8 @@ data class Route(val points: List<LatLon>, val steps: List<Step>, val distanceM:
 
 enum class WatchState { IDLE, NOFIX, ON, OFF, ARRIVED }
 
-data class WatchStatus(val routeId: Long, val state: WatchState, val step: Int, val position: LatLon?)
+/** [headingDeg]: the watch's direction of travel, degrees from north, or null when unknown. */
+data class WatchStatus(val routeId: Long, val state: WatchState, val step: Int, val position: LatLon?, val headingDeg: Int? = null)
 
 object WatchFiles {
     const val FOLDER = "/Apps/Navigate"
@@ -71,7 +72,8 @@ object WatchFiles {
     fun parseStatus(text: String?): WatchStatus? {
         val line = text?.lineSequence()?.firstOrNull()?.trim() ?: return null
         val f = line.split(' ')
-        if (f.size != 7 || f[0] != "NAVSTATUS" || f[1] != FORMAT_VERSION.toString()) return null
+        // 7 fields, or 8 with the heading (watch apps that know it).
+        if (f.size !in 7..8 || f[0] != "NAVSTATUS" || f[1] != FORMAT_VERSION.toString()) return null
         val state = when (f[3]) {
             "idle" -> WatchState.IDLE
             "nofix" -> WatchState.NOFIX
@@ -85,7 +87,8 @@ object WatchFiles {
         val lat = f[5].toLongOrNull() ?: return null
         val lon = f[6].toLongOrNull() ?: return null
         val pos = if (lat == 0L && lon == 0L) null else LatLon(lat / 1e6, lon / 1e6)
-        return WatchStatus(id, state, step, pos)
+        val heading = f.getOrNull(7)?.toIntOrNull()?.takeIf { it in 0..359 }
+        return WatchStatus(id, state, step, pos, heading)
     }
 
     /** Printable ASCII only (the watch's fonts), accents dropped, at most [MAX_TEXT] bytes. */
