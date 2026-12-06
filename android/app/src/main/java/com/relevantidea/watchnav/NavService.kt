@@ -35,6 +35,8 @@ data class NavUiState(
     val running: Boolean = false,
     val destination: String = "",
     val status: String = "Not navigating",
+    /** Where the route's map is: "" when not navigating. */
+    val mapStatus: String = "",
     val log: List<String> = emptyList(),
 )
 
@@ -148,7 +150,10 @@ class NavService : Service() {
         address: String, ors: OrsClient, profile: Profile, units: Units, destination: Place, from: LatLon,
         sendMap: Boolean,
     ) {
-        _state.update { NavUiState(running = true, destination = destination.label, status = "Planning route", log = it.log) }
+        _state.update {
+            NavUiState(running = true, destination = destination.label, status = "Planning route",
+                mapStatus = if (sendMap) "" else "Map off", log = it.log)
+        }
         val device = getSystemService(BluetoothManager::class.java)?.adapter?.getRemoteDevice(address)
         if (device == null) {
             fail("watch not found")
@@ -169,6 +174,7 @@ class NavService : Service() {
             mapJob?.cancel()
             mapReady = null
             mapTries = 0
+            setMap("Preparing the map")
             mapJob = scope.launch {
                 for (attempt in 1..MAP_BUILD_TRIES) {
                     try {
@@ -176,6 +182,7 @@ class NavService : Service() {
                         if (id != routeId) return@launch   // a newer route replaced it meanwhile
                         mapReady = id to r.bytes
                         log("map: ${r.tiles} tiles, ${r.bytes.size / 1024} KB, built in ${r.millis / 1000.0} s")
+                        setMap("Map ready (${r.bytes.size / 1024} KB)")
                         try {
                             File(getExternalFilesDir(null), MAP_COPY).writeBytes(r.bytes)
                         } catch (e: Exception) {
@@ -186,10 +193,12 @@ class NavService : Service() {
                         throw e
                     } catch (e: RouteMapBuilder.TooLongException) {
                         log("no map: ${e.message}")
+                        setMap("No map: route too long")
                         return@launch
                     } catch (e: Exception) {
                         val again = attempt < MAP_BUILD_TRIES
                         log("map not built: ${e.message}" + if (again) " (trying again in a minute)" else "")
+                        setMap(if (again) "Map servers busy: trying again" else "No map: map servers busy")
                         if (again) delay(MAP_BUILD_RETRY_MS)
                     }
                 }
@@ -236,6 +245,7 @@ class NavService : Service() {
                 if (map != null && pending == null && map.first == routeId) {
                     mapReady = null
                     setStatus("Sending the map to the watch")
+                    setMap("Sending the map")
                     if (!sendRouteMap(fts, map.second) && ++mapTries < MAP_SEND_TRIES) mapReady = map
                 }
                 val status = WatchFiles.parseStatus(fts.readFile(WatchFiles.STATUS)?.toString(Charsets.US_ASCII))
@@ -292,6 +302,7 @@ class NavService : Service() {
             }
             val seconds = (SystemClock.elapsedRealtime() - start) / 1000.0
             log(if (ok) "map sent: ${bytes.size / 1024} KB in $seconds s" else "map check failed after $seconds s")
+            setMap(if (ok) "Map on the watch (${bytes.size / 1024} KB)" else "Map check failed: resending")
             return ok
         } finally {
             fts.setHighPriority(false)
@@ -318,7 +329,7 @@ class NavService : Service() {
     private fun finish() {
         client?.close()
         client = null
-        _state.update { it.copy(running = false, status = if (it.status == "Arrived") "Arrived" else "Not navigating") }
+        _state.update { it.copy(running = false, status = if (it.status == "Arrived") "Arrived" else "Not navigating", mapStatus = "") }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -335,6 +346,10 @@ class NavService : Service() {
         if (_state.value.status == text) return
         _state.update { it.copy(status = text) }
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text))
+    }
+
+    private fun setMap(text: String) {
+        _state.update { it.copy(mapStatus = text) }
     }
 
     private fun log(msg: String) {
