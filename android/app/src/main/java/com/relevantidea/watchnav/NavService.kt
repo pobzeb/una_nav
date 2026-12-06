@@ -184,6 +184,9 @@ class NavService : Service() {
                         return@launch
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (e: RouteMapBuilder.TooLongException) {
+                        log("no map: ${e.message}")
+                        return@launch
                     } catch (e: Exception) {
                         val again = attempt < MAP_BUILD_TRIES
                         log("map not built: ${e.message}" + if (again) " (trying again in a minute)" else "")

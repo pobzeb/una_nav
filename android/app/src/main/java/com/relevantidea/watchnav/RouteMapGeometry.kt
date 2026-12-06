@@ -42,6 +42,8 @@ object RouteMapGeometry {
     const val TILE_SIZE = 128
     const val SCREEN_SIZE = 240                // the watch's screen, and the overview's size
     const val CORRIDOR_REACH_PX = 180.0        // tiles within this of the route: half the screen plus a margin
+    /** No map for a longer route (about 20 km): the file and the map servers' load grow with it. */
+    const val MAX_TILES = 300
     private const val CORRIDOR_STEP_PX = 16.0  // the route is sampled this often
     private const val WHOLE_ROUTE_RADIUS_PX = 96.0
     private const val MIN_METRES_PER_PIXEL = 0.5

@@ -5,7 +5,10 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
@@ -48,6 +51,11 @@ class MainActivity : Activity() {
         const val PREF_PROFILE = "profile"
         const val PREF_UNITS = "units"
         const val PREF_SEND_MAP = "sendMap"
+        const val PREF_OPEN_MAPS = "openGoogleMaps"
+        const val GOOGLE_MAPS = "com.google.android.apps.maps"
+        /** A shared place farther than this never starts navigation by itself. */
+        const val SHARED_MAX_KM = 200.0
+        const val KM_PER_MILE = 1.609344
         const val REQUEST_PERMISSIONS = 1
         const val LOCATION_TIMEOUT_MS = 20_000L
         val PERMISSIONS = arrayOf(
@@ -70,6 +78,7 @@ class MainActivity : Activity() {
     private lateinit var profileSpinner: Spinner
     private lateinit var unitsSpinner: Spinner
     private lateinit var sendMapBox: CheckBox
+    private lateinit var openMapsBox: CheckBox
     private lateinit var searchEdit: EditText
     private lateinit var resultsList: ListView
     private lateinit var selectedText: TextView
@@ -86,6 +95,7 @@ class MainActivity : Activity() {
         } else {
             requestPermissions(PERMISSIONS, REQUEST_PERMISSIONS)
         }
+        if (savedInstanceState == null) handleShared(intent)
         scope.launch {
             NavService.state.collect { s ->
                 statusText.text = if (s.running) "${s.status}\nTo: ${s.destination}" else s.status
@@ -103,6 +113,12 @@ class MainActivity : Activity() {
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             statusText.text = "Location permission is needed to plan a route from where you are."
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShared(intent)
     }
 
     override fun onDestroy() {
@@ -140,6 +156,10 @@ class MainActivity : Activity() {
             text = "Send map to watch (uses mobile data)"
             isChecked = prefs.getBoolean(PREF_SEND_MAP, true)
         }
+        openMapsBox = CheckBox(this).apply {
+            text = "Start Google Maps navigation too"
+            isChecked = prefs.getBoolean(PREF_OPEN_MAPS, true)
+        }
         searchEdit = EditText(this).apply {
             hint = "Where to?"
             isSingleLine = true
@@ -170,6 +190,7 @@ class MainActivity : Activity() {
         row.addView(unitsSpinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         root.addView(row)
         root.addView(sendMapBox)
+        root.addView(openMapsBox)
         root.addView(label("Destination"))
         val searchRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         searchRow.addView(searchEdit, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -202,6 +223,7 @@ class MainActivity : Activity() {
             .putString(PREF_PROFILE, Profile.entries[profileSpinner.selectedItemPosition].name)
             .putString(PREF_UNITS, Units.entries[unitsSpinner.selectedItemPosition].name)
             .putBoolean(PREF_SEND_MAP, sendMapBox.isChecked)
+            .putBoolean(PREF_OPEN_MAPS, openMapsBox.isChecked)
             .putString(PREF_DEVICE, devices.getOrNull(deviceSpinner.selectedItemPosition)?.address)
             .apply()
     }
@@ -217,10 +239,8 @@ class MainActivity : Activity() {
         statusText.text = "Searching..."
         scope.launch {
             try {
-                results = OrsClient(key).search(text, currentLocation())
-                resultsList.adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_list_item_1,
-                    results.map { it.label })
-                resultsList.visibility = if (results.isEmpty()) View.GONE else View.VISIBLE
+                val here = currentLocation()
+                showResults(PlaceSearch(this@MainActivity, OrsClient(key)).search(text, here), here)
                 statusText.text = if (results.isEmpty()) "Nothing found." else "Pick a destination."
             } catch (e: Exception) {
                 statusText.text = "Search failed: ${e.message}"
@@ -228,11 +248,29 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Results in the list, each with its distance from [here] in the chosen units. */
+    private fun showResults(places: List<Place>, here: LatLon?) {
+        results = places
+        val miles = Units.entries[unitsSpinner.selectedItemPosition] == Units.IMPERIAL
+        resultsList.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, places.map { p ->
+            if (here == null) p.label else {
+                val km = PlaceSearch.distanceKm(here, p.position)
+                String.format(Locale.US, "%s (%.1f %s)", p.label, if (miles) km / KM_PER_MILE else km, if (miles) "mi" else "km")
+            }
+        })
+        resultsList.visibility = if (places.isEmpty()) View.GONE else View.VISIBLE
+    }
+
     private fun startOrStop() {
         if (NavService.state.value.running) {
             NavService.stop(this)
             return
         }
+        startNavigation()
+    }
+
+    /** Navigate to [selected]; a running navigation is replaced. */
+    private fun startNavigation() {
         val device = devices.getOrNull(deviceSpinner.selectedItemPosition)
         val key = keyEdit.text.toString().trim()
         val dest = selected
@@ -255,8 +293,79 @@ class MainActivity : Activity() {
                 Units.entries[unitsSpinner.selectedItemPosition],
                 dest!!, here, sendMapBox.isChecked,
             )
+            if (openMapsBox.isChecked) openGoogleMapsNavigation(dest, Profile.entries[profileSpinner.selectedItemPosition])
         }
     }
+
+    /** Google Maps' own turn-by-turn to the same place, on the phone (the watch follows its own route). */
+    private fun openGoogleMapsNavigation(dest: Place, profile: Profile) {
+        val mode = when (profile) { Profile.WALK -> "w"; Profile.CYCLE -> "b"; Profile.DRIVE -> "d" }
+        val uri = Uri.parse("google.navigation:q=${dest.position.lat},${dest.position.lon}&mode=$mode")
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(GOOGLE_MAPS))
+        } catch (e: ActivityNotFoundException) {
+            statusText.text = "Google Maps is not installed."
+        }
+    }
+
+    /**
+     * A place shared from Google Maps, or a geo:/Maps link: make it the
+     * destination and start navigating to it.
+     */
+    private fun handleShared(intent: Intent?) {
+        intent ?: return
+        val shared = SharedPlaces.fromIntent(
+            intent.action, intent.dataString,
+            intent.getStringExtra(Intent.EXTRA_TEXT), intent.getStringExtra(Intent.EXTRA_SUBJECT),
+        ) ?: return
+        intent.action = Intent.ACTION_MAIN   // handled: not again on a configuration change
+        statusText.text = "Finding the shared place..."
+        scope.launch {
+            try {
+                val here = currentLocation()
+                val exact = exactShared(shared)
+                if (exact != null) {
+                    selected = exact
+                    selectedText.text = "Destination: ${exact.label}"
+                    resultsList.visibility = View.GONE
+                    val km = here?.let { PlaceSearch.distanceKm(it, exact.position) }
+                    if (km != null && km > SHARED_MAX_KM) {
+                        statusText.text = String.format(Locale.US, "The shared place is %.0f km away: tap Start navigation if that is right.", km)
+                    } else {
+                        startNavigation()
+                    }
+                    return@launch
+                }
+                // Only a name or address: show the matches (near you first) and let you pick.
+                val search = shared.searchText.ifEmpty { shared.link?.let { SharedPlaces.searchTextFromUrl(SharedPlaces.expandLink(it)) }.orEmpty() }
+                if (search.isEmpty()) {
+                    statusText.text = "Could not find the shared place."
+                    return@launch
+                }
+                val key = keyEdit.text.toString().trim()
+                if (key.isEmpty()) {
+                    statusText.text = "Enter your OpenRouteService API key to look up \"$search\"."
+                    return@launch
+                }
+                showResults(PlaceSearch(this@MainActivity, OrsClient(key)).search(search, here), here)
+                searchEdit.setText(search)
+                statusText.text = if (results.isEmpty()) "Nothing found for \"$search\"." else "Pick the shared place, then tap Start navigation."
+            } catch (e: Exception) {
+                statusText.text = "Could not find the shared place: ${e.message}"
+            }
+        }
+    }
+
+    /** The shared place when its coordinates are known exactly (in the link or after expanding it). */
+    private suspend fun exactShared(shared: SharedPlace): Place? {
+        fun label(pos: LatLon, name: String) = name.ifEmpty { String.format(Locale.US, "%.5f, %.5f", pos.lat, pos.lon) }
+        shared.position?.let { return Place(label(it, shared.label), it) }
+        val link = shared.link ?: return null
+        val full = SharedPlaces.expandLink(link)
+        val pos = SharedPlaces.coordinatesFromUrl(full) ?: return null
+        return Place(label(pos, shared.label.ifEmpty { SharedPlaces.searchTextFromUrl(full).orEmpty() }), pos)
+    }
+
 
     /** Spike: time 200 KB writes to the watch (SpeedTest). Not while navigating: one connection at a time. */
     private fun speedTest() {

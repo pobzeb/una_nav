@@ -16,6 +16,8 @@ class RouteMapBuilder(private val overpass: OverpassClient, private val log: (St
 
     class Result(val bytes: ByteArray, val tiles: Int, val millis: Long)
 
+    class TooLongException(message: String) : Exception(message)
+
     private companion object {
         const val MM_PER_METRE = 1000.0
     }
@@ -29,6 +31,9 @@ class RouteMapBuilder(private val overpass: OverpassClient, private val log: (St
         val size = RouteMapGeometry.TILE_SIZE
         val screen = RouteMapGeometry.SCREEN_SIZE
         val tiles = RouteMapGeometry.corridorTiles(route, mpp).sortedWith(compareBy({ it.second }, { it.first }))
+        if (tiles.size > RouteMapGeometry.MAX_TILES) {
+            throw TooLongException("route too long for a map (${tiles.size} tiles, at most ${RouteMapGeometry.MAX_TILES})")
+        }
 
         // The overview's centre and scale, rounded to what the file stores and the watch reads back.
         val (centre0, overviewMpp0) = RouteMapGeometry.wholeRouteView(route)

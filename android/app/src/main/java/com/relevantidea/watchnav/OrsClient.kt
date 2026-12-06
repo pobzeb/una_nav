@@ -27,11 +27,17 @@ class OrsClient(private val apiKey: String) {
         const val SEARCH_RESULTS = 6
     }
 
-    /** Places matching [text], nearest to [near] first when given. */
-    suspend fun search(text: String, near: LatLon?): List<Place> = withContext(Dispatchers.IO) {
+    /**
+     * Places matching [text], nearest to [near] first when given. With [withinKm] (and [near]) only
+     * places within that distance of [near]: "focus" alone is a soft preference.
+     */
+    suspend fun search(text: String, near: LatLon?, withinKm: Double? = null): List<Place> = withContext(Dispatchers.IO) {
         val q = StringBuilder("$GEOCODE_URL?size=$SEARCH_RESULTS")
             .append("&text=").append(URLEncoder.encode(text, "UTF-8"))
         if (near != null) q.append("&focus.point.lat=${near.lat}&focus.point.lon=${near.lon}")
+        if (near != null && withinKm != null) {
+            q.append("&boundary.circle.lat=${near.lat}&boundary.circle.lon=${near.lon}&boundary.circle.radius=$withinKm")
+        }
         parsePlaces(request(q.toString(), body = null))
     }
 
