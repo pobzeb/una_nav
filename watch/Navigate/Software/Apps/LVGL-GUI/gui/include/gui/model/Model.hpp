@@ -35,6 +35,9 @@ public:
     /// Ask the service for the current view; the answer arrives on the listener.
     void requestNavView();
 
+    /// This app's folder on the watch (route.txt is read from here too).
+    SDK::Interface::IFileSystem& fileSystem() const { return mKernel.fs; }
+
 protected:
     ModelListener*     modelListener;   ///< The screen on display
     const SDK::Kernel& mKernel;         ///< The GUI process's kernel interface

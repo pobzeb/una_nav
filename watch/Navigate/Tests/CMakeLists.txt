@@ -47,9 +47,12 @@ add_executable(app-tests
     Route_test.cpp
     RouteTracker_test.cpp
     NavFormat_test.cpp
+    MapProjection_test.cpp
+    ArrowGlyphs_test.cpp
     # App code under test
     "${APP_LIBS}/Sources/Route.cpp"
     "${APP_LIBS}/Sources/RouteTracker.cpp"
+    "${APP_LIBS}/Sources/MapProjection.cpp"
 )
 target_include_directories(app-tests PRIVATE
     "${APP_LIBS}/Header"

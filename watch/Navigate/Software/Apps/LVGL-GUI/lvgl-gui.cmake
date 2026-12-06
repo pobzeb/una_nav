@@ -9,3 +9,11 @@ file(GLOB_RECURSE GUI_APP_SOURCES CONFIGURE_DEPENDS
 set(GUI_APP_INCLUDE_DIRS
     ${CMAKE_CURRENT_LIST_DIR}/gui/include
 )
+
+# Software/Libs sources the GUI process uses too (the map reads route.txt).
+# Only the .uapp's GUI build adds these: the simulator links Software/Libs once
+# for both processes.
+set(GUI_SHARED_LIBS_SOURCES
+    ${CMAKE_CURRENT_LIST_DIR}/../../Libs/Sources/Route.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../Libs/Sources/MapProjection.cpp
+)

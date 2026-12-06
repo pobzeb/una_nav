@@ -26,22 +26,26 @@ namespace CustomMessage {
     /// Mirrors Nav::NavState, as a fixed-width value for the message.
     enum NavViewState : uint8_t { VIEW_IDLE = 0, VIEW_NOFIX, VIEW_ON, VIEW_OFF, VIEW_ARRIVED };
 
-    struct NavView : public SDK::MessageBase {
-        uint8_t  state;          ///< NavViewState
-        uint8_t  maneuver;       ///< Nav::ManeuverType of the next step
-        uint8_t  units;          ///< Nav::Units
-        uint8_t  reserved;
-        uint16_t step;           ///< next step index
-        uint16_t stepCount;
-        uint32_t toNextM;        ///< metres to the next maneuver
-        uint32_t remainingM;     ///< metres to the destination
-        char     text[Nav::kMaxStepText + 1];
+    /// What the screens show: the payload of NAV_VIEW, copyable on its own.
+    struct NavViewData {
+        uint8_t  state      = VIEW_IDLE;   ///< NavViewState
+        uint8_t  maneuver   = 0;           ///< Nav::ManeuverType of the next step
+        uint8_t  units      = 0;           ///< Nav::Units
+        uint8_t  hasFix     = 0;           ///< latE6/lonE6 are a current GPS fix
+        uint32_t routeId    = 0;           ///< route being followed, 0 if none
+        int32_t  latE6      = 0;           ///< user position
+        int32_t  lonE6      = 0;
+        uint16_t step       = 0;           ///< next step index
+        uint16_t stepCount  = 0;
+        uint32_t toNextM    = 0;           ///< metres to the next maneuver
+        uint32_t remainingM = 0;           ///< metres to the destination
+        char     text[Nav::kMaxStepText + 1] = {};
+    };
 
-        NavView()
-            : SDK::MessageBase(NAV_VIEW)
-            , state(VIEW_IDLE), maneuver(0), units(0), reserved(0)
-            , step(0), stepCount(0), toNextM(0), remainingM(0), text()
-        {}
+    struct NavView : public SDK::MessageBase {
+        NavViewData data;
+
+        NavView() : SDK::MessageBase(NAV_VIEW), data() {}
     };
 
     static_assert(sizeof(NavView) <= 256 - 40, "keep within the watch's 256-byte message limit");

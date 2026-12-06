@@ -21,7 +21,7 @@ public:
     void bind(Model* m) { model = m; }
 
     /// What the service wants on screen.
-    virtual void onNavView(const CustomMessage::NavView& view) { (void)view; }
+    virtual void onNavView(const CustomMessage::NavViewData& view) { (void)view; }
 
 protected:
     Model* model;

@@ -69,7 +69,7 @@ bool Model::customMessageHandler(SDK::MessageBase* msg)
     switch (msg->getType()) {
         case CustomMessage::NAV_VIEW:
             if (modelListener) {
-                modelListener->onNavView(*static_cast<CustomMessage::NavView*>(msg));
+                modelListener->onNavView(static_cast<CustomMessage::NavView*>(msg)->data);
             }
             break;
 

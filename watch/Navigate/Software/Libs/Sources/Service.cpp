@@ -267,24 +267,28 @@ void Service::sendView()
         return;
     }
     const Nav::Route* route = mTracker.route();
+    view->data.hasFix = mHasFix ? 1 : 0;
+    view->data.latE6 = mLatE6;
+    view->data.lonE6 = mLonE6;
     switch (mTracker.state()) {
-        case Nav::NavState::NoFix:    view->state = CustomMessage::VIEW_NOFIX;   break;
-        case Nav::NavState::OnRoute:  view->state = CustomMessage::VIEW_ON;      break;
-        case Nav::NavState::OffRoute: view->state = CustomMessage::VIEW_OFF;     break;
-        case Nav::NavState::Arrived:  view->state = CustomMessage::VIEW_ARRIVED; break;
+        case Nav::NavState::NoFix:    view->data.state = CustomMessage::VIEW_NOFIX;   break;
+        case Nav::NavState::OnRoute:  view->data.state = CustomMessage::VIEW_ON;      break;
+        case Nav::NavState::OffRoute: view->data.state = CustomMessage::VIEW_OFF;     break;
+        case Nav::NavState::Arrived:  view->data.state = CustomMessage::VIEW_ARRIVED; break;
         case Nav::NavState::Idle:
-        default:                      view->state = CustomMessage::VIEW_IDLE;    break;
+        default:                      view->data.state = CustomMessage::VIEW_IDLE;    break;
     }
     if (route) {
         const Nav::Step& step = route->steps[mTracker.nextStep()];
-        view->maneuver = step.type;
-        view->units = static_cast<uint8_t>(route->units);
-        view->step = mTracker.nextStep();
-        view->stepCount = route->stepCount;
-        view->toNextM = static_cast<uint32_t>(mTracker.distanceToNextM());
-        view->remainingM = static_cast<uint32_t>(mTracker.remainingM());
-        std::strncpy(view->text, step.text, Nav::kMaxStepText);
-        view->text[Nav::kMaxStepText] = '\0';
+        view->data.routeId = route->id;
+        view->data.maneuver = step.type;
+        view->data.units = static_cast<uint8_t>(route->units);
+        view->data.step = mTracker.nextStep();
+        view->data.stepCount = route->stepCount;
+        view->data.toNextM = static_cast<uint32_t>(mTracker.distanceToNextM());
+        view->data.remainingM = static_cast<uint32_t>(mTracker.remainingM());
+        std::strncpy(view->data.text, step.text, Nav::kMaxStepText);
+        view->data.text[Nav::kMaxStepText] = '\0';
     }
     view.send();
 }
