@@ -1,6 +1,9 @@
 package com.relevantidea.watchnav
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlin.math.ceil
 
@@ -35,10 +38,16 @@ class RouteMapBuilder(private val overpass: OverpassClient, private val log: (St
         val centre = frame.fromE6(ovLat, ovLon)
         val half = screen / 2 * overviewMpp
 
-        val corridor = MapData.parse(overpass.query(MapData.corridorQuery(corridorBoxes(tiles, frame, mpp))), frame)
+        // The corridor's ways, its multipolygons and the overview's data, all at once: the wait is
+        // mostly the server's queue, so this costs the slowest query instead of the sum.
         val sw = frame.toLatLon(Metres(centre.x - half, centre.y - half))
         val ne = frame.toLatLon(Metres(centre.x + half, centre.y + half))
-        val wide = MapData.parse(overpass.query(MapData.overviewQuery(sw, ne, overviewMpp)), frame)
+        val queries = MapData.corridorQueries(corridorBoxes(tiles, frame, mpp)) + MapData.overviewQuery(sw, ne, overviewMpp)
+        val answers = coroutineScope { queries.map { async { overpass.query(it) } }.awaitAll() }
+        val names = listOf("ways", "areas", "overview")
+        log("map data: " + answers.mapIndexed { i, a -> "${names[i]} ${a.millis / 1000.0} s (${a.server})" }.joinToString(", "))
+        val corridor = MapData.parse(answers.take(2).map { it.json }, frame)
+        val wide = MapData.parse(answers[2].json, frame)
         log("map data: ${corridor.size} features along the route, ${wide.size} for the overview")
 
         return withContext(Dispatchers.Default) {

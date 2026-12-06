@@ -66,6 +66,8 @@ class NavService : Service() {
         private const val REROUTE_MIN_GAP_MS = 20_000L
         private const val MAX_LOG = 60
         private const val MAP_SEND_TRIES = 3
+        private const val MAP_BUILD_TRIES = 3
+        private const val MAP_BUILD_RETRY_MS = 60_000L
         private const val PRIORITY_SETTLE_MS = 500L
         /** The last map sent, kept on the phone (app storage) so it can be checked with tools/maptiles. */
         private const val MAP_COPY = "routemap-last.bin"
@@ -168,20 +170,25 @@ class NavService : Service() {
             mapReady = null
             mapTries = 0
             mapJob = scope.launch {
-                try {
-                    val r = builder.build(id, route.points)
-                    if (id != routeId) return@launch   // a newer route replaced it meanwhile
-                    mapReady = id to r.bytes
-                    log("map: ${r.tiles} tiles, ${r.bytes.size / 1024} KB, built in ${r.millis / 1000.0} s")
+                for (attempt in 1..MAP_BUILD_TRIES) {
                     try {
-                        File(getExternalFilesDir(null), MAP_COPY).writeBytes(r.bytes)
+                        val r = builder.build(id, route.points)
+                        if (id != routeId) return@launch   // a newer route replaced it meanwhile
+                        mapReady = id to r.bytes
+                        log("map: ${r.tiles} tiles, ${r.bytes.size / 1024} KB, built in ${r.millis / 1000.0} s")
+                        try {
+                            File(getExternalFilesDir(null), MAP_COPY).writeBytes(r.bytes)
+                        } catch (e: Exception) {
+                            // the copy is only for checking; the watch's map does not depend on it
+                        }
+                        return@launch
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        // the copy is only for checking; the watch's map does not depend on it
+                        val again = attempt < MAP_BUILD_TRIES
+                        log("map not built: ${e.message}" + if (again) " (trying again in a minute)" else "")
+                        if (again) delay(MAP_BUILD_RETRY_MS)
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    log("map not built: ${e.message}")
                 }
             }
         }

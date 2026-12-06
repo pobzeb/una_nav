@@ -144,14 +144,32 @@ class RouteMapTest {
 
     @Test
     fun queriesNameTheBoxesAndOnlyVisibleClasses() {
-        val q = MapData.corridorQuery(listOf(LatLon(46.8, -98.6) to LatLon(46.9, -98.5)))
-        assertTrue(q.contains("(46.800000,-98.600000,46.900000,-98.500000)"))
-        assertTrue(q.endsWith("out geom;\n"))
+        val (ways, areas) = MapData.corridorQueries(listOf(LatLon(46.8, -98.6) to LatLon(46.9, -98.5)))
+        for (q in listOf(ways, areas)) {
+            assertTrue(q.contains("(46.800000,-98.600000,46.900000,-98.500000)"))
+            assertTrue(q.endsWith("out geom;\n"))
+        }
+        assertTrue(ways.contains("way[") && !ways.contains("relation["))
+        assertTrue(areas.contains("relation[\"type\"=\"multipolygon\"]") && !areas.contains("way["))
         val o = MapData.overviewQuery(LatLon(46.8, -98.6), LatLon(46.9, -98.5), 20.0)
         assertTrue(o.contains("way[\"highway\"=\"primary\"]"))
         assertFalse(o.contains("residential"))   // hidden past 16 m/px
         assertFalse(o.contains("building"))
         assertTrue(o.contains("relation[\"type\"=\"multipolygon\"][\"natural\"=\"water\"]"))
+    }
+
+    @Test
+    fun mergesAnswersInDrawingOrder() {
+        val road = """{"elements":[{"type":"way","tags":{"highway":"primary"},"geometry":${geom(46.87 to -98.5, 46.871 to -98.5)}}]}"""
+        val park = """{"elements":[{"type":"way","tags":{"leisure":"park"},"geometry":${geom(46.87 to -98.5, 46.87 to -98.499, 46.8705 to -98.499, 46.87 to -98.5)}}]}"""
+        val f = MapData.parse(listOf(road, park), frame)
+        assertEquals(listOf(MapStyle.GREEN, MapStyle.MAJOR), f.map { it.area?.colour ?: it.line!!.colour })
+    }
+
+    @Test
+    fun recognisesErrorPagesAsNotJson() {
+        assertTrue(OverpassClient.isJson("  {\"version\":0.6}"))
+        assertFalse(OverpassClient.isJson("<?xml version=\"1.0\"?><html>runtime error</html>"))
     }
 
     @Test

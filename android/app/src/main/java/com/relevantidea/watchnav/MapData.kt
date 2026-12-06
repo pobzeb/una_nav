@@ -31,17 +31,21 @@ object MapData {
     private fun bbox(south: LatLon, north: LatLon) =
         String.format(Locale.US, "%.6f,%.6f,%.6f,%.6f", south.lat, south.lon, north.lat, north.lon)
 
-    /** Everything the style draws, inside each of [boxes] (south-west, north-east corners). */
-    fun corridorQuery(boxes: List<Pair<LatLon, LatLon>>): String {
+    /**
+     * Everything the style draws inside each of [boxes] (south-west, north-east corners): the ways
+     * and the multipolygon relations as two queries, so they can run at the same time.
+     */
+    fun corridorQueries(boxes: List<Pair<LatLon, LatLon>>): List<String> {
         val keyRegex = KEYS.joinToString("|", "^(", ")$")
         val areaRegex = AREA_KEYS.joinToString("|", "^(", ")$")
-        val sb = StringBuilder("[out:json][timeout:90];\n(\n")
+        val ways = StringBuilder("[out:json][timeout:90];\n(\n")
+        val relations = StringBuilder("[out:json][timeout:90];\n(\n")
         for ((sw, ne) in boxes) {
             val b = bbox(sw, ne)
-            sb.append("  way[~\"$keyRegex\"~\".\"]($b);\n")
-            sb.append("  relation[\"type\"=\"multipolygon\"][~\"$areaRegex\"~\".\"]($b);\n")
+            ways.append("  way[~\"$keyRegex\"~\".\"]($b);\n")
+            relations.append("  relation[\"type\"=\"multipolygon\"][~\"$areaRegex\"~\".\"]($b);\n")
         }
-        return sb.append(");\nout geom;\n").toString()
+        return listOf(ways.append(");\nout geom;\n").toString(), relations.append(");\nout geom;\n").toString())
     }
 
     /** What the style still draws at [mpp] (larger features only), inside one box. */
@@ -59,6 +63,10 @@ object MapData {
         }
         return sb.append(");\nout geom;\n").toString()
     }
+
+    /** The styled features in Overpass JSON answers ("out geom"), merged in drawing order. */
+    fun parse(answers: List<String>, frame: LocalFrame): List<MapFeature> =
+        answers.flatMap { parse(it, frame) }.sortedBy { it.order }
 
     /** The styled features in an Overpass JSON answer ("out geom"), in drawing order. */
     fun parse(json: String, frame: LocalFrame): List<MapFeature> {
