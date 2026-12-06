@@ -173,6 +173,18 @@ class RouteMapTest {
     }
 
     @Test
+    fun longRoutesKeepTheCoarsestClassesInTheOverview() {
+        assertTrue(MapStyle.visible(32.0, 32.0))
+        assertTrue(MapStyle.visible(32.0, 80.0))     // past the style's coarsest scale: still drawn
+        assertFalse(MapStyle.visible(16.0, 80.0))    // residential streets stay hidden
+        assertFalse(MapStyle.visible(2.0, 4.0))
+        val o = MapData.overviewQuery(LatLon(46.8, -98.6), LatLon(46.9, -98.5), 80.0)
+        assertTrue(o.contains("way[\"highway\"=\"motorway\"]"))
+        assertTrue(o.contains("relation[\"type\"=\"multipolygon\"][\"natural\"=\"water\"]"))
+        assertFalse(o.contains("residential"))
+    }
+
+    @Test
     fun coloursSnapToTheNearestLevel() {
         assertEquals(MapStyle.MAJOR, MapRenderer.toColour(0xFFFFAA00.toInt()))
         assertEquals(MapStyle.colour(1, 2, 3), MapRenderer.toColour(0xFF57A8FC.toInt()))

@@ -152,6 +152,15 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(pixels[20 * 256 + 20], style.colour)
         self.assertEqual(pixels[100 * 256 + 100], mt.BLACK)
 
+    def test_long_route_overviews_keep_the_coarsest_classes(self):
+        road = mt.LINE_STYLES[("highway", "motorway")]
+        f = mt.Feature(road.order, "line", road, (-5000, -1, 5000, 1), [[(-5000, 0), (5000, 0)]])
+        pixels = mt.render_image([f], [0], 80, -120, -120, 240, 240)   # 80 m/px, past the style's 32
+        self.assertEqual(pixels[120 * 240 + 120], road.colour)
+        street = mt.LINE_STYLES[("highway", "residential")]
+        g = mt.Feature(street.order, "line", street, (-5000, -1, 5000, 1), [[(-5000, 0), (5000, 0)]])
+        self.assertFalse(any(mt.render_image([g], [0], 80, -120, -120, 240, 240)))
+
     def test_coarse_steps_hide_small_features(self):
         style = mt.AREA_STYLES[("building", "*")]
         f = mt.Feature(style.order, "area", style, (0, -50, 50, 0), [[(0, 0), (50, 0), (50, -50), (0, -50)]])

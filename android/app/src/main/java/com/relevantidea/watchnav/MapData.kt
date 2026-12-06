@@ -53,10 +53,10 @@ object MapData {
         val b = bbox(sw, ne)
         val sb = StringBuilder("[out:json][timeout:90];\n(\n")
         for ((kv, style) in MapStyle.LINES) {
-            if (style.maxMpp >= mpp) sb.append("  way[\"${kv.first}\"=\"${kv.second}\"]($b);\n")
+            if (MapStyle.visible(style.maxMpp, mpp)) sb.append("  way[\"${kv.first}\"=\"${kv.second}\"]($b);\n")
         }
         for ((kv, style) in MapStyle.AREAS) {
-            if (style.maxMpp < mpp) continue
+            if (!MapStyle.visible(style.maxMpp, mpp)) continue
             val filter = if (kv.second == "*") "[\"${kv.first}\"]" else "[\"${kv.first}\"=\"${kv.second}\"]"
             sb.append("  way$filter($b);\n")
             sb.append("  relation[\"type\"=\"multipolygon\"]$filter($b);\n")
