@@ -217,3 +217,8 @@ The formats are in [`docs/watch-files.md`](docs/watch-files.md).
   under the Open Database License.
 - Routing and search by [openrouteservice](https://openrouteservice.org/) / HeiGIT.
 - Built on the [UNA Watch SDK](https://github.com/UNAWatch/una-sdk).
+
+## License
+
+MIT: see [LICENSE](LICENSE). The UNA Watch SDK it builds on is also MIT-licensed. Map data you
+download with it stays under the OpenStreetMap ODbL, and the openrouteservice API has its own terms.
