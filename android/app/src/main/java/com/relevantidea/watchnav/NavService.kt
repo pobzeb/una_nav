@@ -231,7 +231,7 @@ class NavService : Service() {
         while (scope.isActive && !arrived) {
             val tickStart = SystemClock.elapsedRealtime()
             try {
-                if (!fts.isConnected) {
+                if (!fts.isReady) {
                     setStatus("Connecting to the watch")
                     fts.close()
                     fts.connect()
@@ -272,7 +272,7 @@ class NavService : Service() {
                 }
             } catch (e: Exception) {
                 log("watch: ${e.message}")
-                if (!fts.isConnected) setStatus("Watch out of reach: retrying")
+                if (!fts.isReady) setStatus("Watch out of reach: retrying")
             }
             delay((STATUS_POLL_MS - (SystemClock.elapsedRealtime() - tickStart)).coerceAtLeast(0))
         }
@@ -314,7 +314,7 @@ class NavService : Service() {
         session?.cancel()
         scope.launch {
             try {
-                if (fts != null && fts.isConnected) {
+                if (fts != null && fts.isReady) {
                     fts.writeFile(WatchFiles.ROUTE, WatchFiles.encodeNoRoute(System.currentTimeMillis() / 1000,
                         Units.METRIC).toByteArray(Charsets.US_ASCII))
                     log("navigation stopped")

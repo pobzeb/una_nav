@@ -87,6 +87,14 @@ class FtsClient(
     @Volatile private var connected: CompletableDeferred<Unit>? = null
     @Volatile var isConnected = false
         private set
+    @Volatile private var setUp = false
+
+    /**
+     * Connected and fully set up (service found, notifications on): ready for
+     * file operations. A link that came up but failed setup is not ready, and
+     * has been closed, so the next connect() starts afresh.
+     */
+    val isReady: Boolean get() = isConnected && setUp
 
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
@@ -96,6 +104,7 @@ class FtsClient(
                 connected?.complete(Unit)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 isConnected = false
+                setUp = false
                 val err = FtsException("disconnected (status $status)")
                 connected?.completeExceptionally(err)
                 pending?.completeExceptionally(err)
@@ -148,8 +157,22 @@ class FtsClient(
         }
     }
 
-    /** Connect, raise the MTU, find the service, read its version, enable notifications. */
+    /**
+     * Connect, raise the MTU, find the service, read its version, enable
+     * notifications. If any step fails the link is closed before the error is
+     * thrown: a half-set-up link would otherwise look connected forever.
+     */
     suspend fun connect() = mutex.withLock {
+        try {
+            setUpLink()
+            setUp = true
+        } catch (e: Throwable) {
+            close()
+            throw e
+        }
+    }
+
+    private suspend fun setUpLink() {
         val wait = CompletableDeferred<Unit>().also { connected = it }
         gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
         withTimeout(GATT_TIMEOUT_MS) { wait.await() }
@@ -198,7 +221,9 @@ class FtsClient(
     fun close() {
         gatt?.close()
         gatt = null
+        raw = null
         isConnected = false
+        setUp = false
     }
 
     /** Write a whole file, replacing it. */
