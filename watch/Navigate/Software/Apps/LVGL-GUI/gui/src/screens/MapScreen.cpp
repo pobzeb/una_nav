@@ -61,12 +61,14 @@ lv_obj_t* dot(lv_obj_t* parent, int32_t size, uint32_t fill, uint32_t border, in
 }
 } // namespace
 
-MapScreen::MapScreen(ScreenHost& host)
+MapScreen::MapScreen(ScreenHost& host, SDK::Interface::IFileSystem& fs)
     : mHost(host)
 {
     mRoot = lv_obj_create(nullptr);
     Draw::applyScreen(mRoot);
     lv_obj_add_event_cb(mRoot, &MapScreen::keyEventCb, LV_EVENT_KEY, this);
+
+    mTiles = std::make_unique<MapTileLayer>(mRoot, fs);
 
     mLine = lv_line_create(mRoot);
     lv_obj_set_pos(mLine, 0, 0);
@@ -133,6 +135,12 @@ void MapScreen::setRoute(const Nav::Route* route)
     redraw();
 }
 
+void MapScreen::setVisible(bool visible)
+{
+    mVisible = visible;
+    redraw();
+}
+
 void MapScreen::update(const CustomMessage::NavViewData& view)
 {
     mView = view;
@@ -155,6 +163,7 @@ void MapScreen::redraw()
     }
     Draw::setHidden(mMessage, showRoute);
     if (!showRoute) {
+        mTiles->hide();
         return;
     }
 
@@ -164,6 +173,9 @@ void MapScreen::redraw()
         r.toLocal(mView.latE6, mView.lonE6, ux, uy);
     }
     const Nav::MapView view = Nav::makeView(r, mZoom, mView.hasFix, ux, uy);
+    if (mVisible) {
+        mTiles->show(r, view, mZoom);
+    }
 
     const size_t n = Nav::projectRoute(r, view, sProjected, Nav::kMaxPoints);
     for (size_t i = 0; i < n; ++i) {

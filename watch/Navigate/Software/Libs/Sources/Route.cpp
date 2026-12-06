@@ -11,7 +11,6 @@ namespace Nav {
 
 namespace {
 
-constexpr float kMetresPerE6Lat = 0.111195f;   ///< 1 microdegree of latitude, in metres
 constexpr float kDegToRad       = 3.14159265358979323846f / 180.0f;
 constexpr size_t kReadChunk     = 256;
 
@@ -115,8 +114,7 @@ void Route::toLocal(int32_t lat, int32_t lon, float& outX, float& outY) const
 void Route::prepare()
 {
     if (pointCount == 0) return;
-    const float lat0 = static_cast<float>(latE6[0]) * 1e-6f;
-    mMetresPerE6Lon = kMetresPerE6Lat * std::cos(lat0 * kDegToRad);
+    mMetresPerE6Lon = metresPerE6Lon(latE6[0]);
 
     along[0] = 0;
     for (uint16_t i = 0; i < pointCount; ++i) {
@@ -127,6 +125,12 @@ void Route::prepare()
             along[i] = along[i - 1] + std::sqrt(dx * dx + dy * dy);
         }
     }
+}
+
+float metresPerE6Lon(int32_t latE6)
+{
+    const float lat = static_cast<float>(latE6) * 1e-6f;
+    return kMetresPerE6Lat * std::cos(lat * kDegToRad);
 }
 
 // --- RouteParser -----------------------------------------------------------

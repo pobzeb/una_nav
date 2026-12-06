@@ -21,7 +21,7 @@ Nav::Route sRoute;
 Navigator::Navigator(Model& model)
     : mModel(model)
     , mStep(*this)
-    , mMap(*this)
+    , mMap(*this, model.fileSystem())
 {
     sRoute.clear();
 }
@@ -67,6 +67,7 @@ void Navigator::switchScreen()
 {
     mMapShown = !mMapShown;
     lv_screen_load(mMapShown ? mMap.root() : mStep.root());
+    mMap.setVisible(mMapShown);
 }
 
 void Navigator::exitApp()

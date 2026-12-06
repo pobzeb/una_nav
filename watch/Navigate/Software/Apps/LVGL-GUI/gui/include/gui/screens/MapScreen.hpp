@@ -2,7 +2,8 @@
  ******************************************************************************
  * @file    MapScreen.hpp
  * @brief   The map: the whole route as a line, the user's position, the next
- *          maneuver and the destination, north up, following the user.
+ *          maneuver and the destination, north up, following the user, over
+ *          the offline map tiles when there are some (MapTileLayer).
  *          L1/L2 zoom in/out (the farthest step frames the whole route),
  *          R1 switches to the turn screen, R2 exits.
  ******************************************************************************
@@ -21,12 +22,14 @@
 #include "Commands.hpp"
 #include "MapProjection.hpp"
 #include "Route.hpp"
+#include "SDK/Interfaces/IFileSystem.hpp"
 #include "gui/screens/ScreenHost.hpp"
+#include "gui/widgets/MapTileLayer.hpp"
 
 class MapScreen
 {
 public:
-    explicit MapScreen(ScreenHost& host);
+    MapScreen(ScreenHost& host, SDK::Interface::IFileSystem& fs);
     ~MapScreen();
 
     MapScreen(const MapScreen&)            = delete;
@@ -39,6 +42,9 @@ public:
 
     void update(const CustomMessage::NavViewData& view);
 
+    /// Whether the map is the screen shown: the tiles are only read while it is.
+    void setVisible(bool visible);
+
 private:
     void onKey(uint8_t code);
     static void keyEventCb(lv_event_t* e);
@@ -49,12 +55,14 @@ private:
     ScreenHost&       mHost;
     const Nav::Route* mRoute = nullptr;
     int               mZoom = Nav::kDefaultZoom;
+    bool              mVisible = false;
 
     // Latest view from the service.
     bool     mHasView = false;
     CustomMessage::NavViewData mView;
 
     lv_obj_t* mRoot      = nullptr;
+    std::unique_ptr<MapTileLayer> mTiles;   ///< under everything else
     lv_obj_t* mLine      = nullptr;   ///< the route
     lv_obj_t* mNext      = nullptr;   ///< ring on the next maneuver
     lv_obj_t* mEnd       = nullptr;   ///< square on the destination

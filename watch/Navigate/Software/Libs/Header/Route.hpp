@@ -17,6 +17,10 @@ constexpr size_t   kMaxPoints     = 1000;
 constexpr size_t   kMaxSteps      = 200;
 constexpr size_t   kMaxStepText   = 80;
 constexpr size_t   kMaxLine       = 128;   ///< longest line accepted in route.txt
+constexpr float    kMetresPerE6Lat = 0.111195f;   ///< 1 microdegree of latitude, in metres
+
+/// Metres per microdegree of longitude at @p latE6 (the local flat frame's east scale).
+float metresPerE6Lon(int32_t latE6);
 
 enum class Profile : uint8_t { None = 0, Walk, Cycle, Drive };
 enum class Units : uint8_t { Metric = 0, Imperial };
@@ -67,6 +71,9 @@ struct Route {
     void toLocal(int32_t latE6, int32_t lonE6, float& outX, float& outY) const;
 
     float stepAlong(uint16_t step) const { return along[steps[step].pointIndex]; }
+
+    /// East scale of the local frame, set by prepare().
+    float localMetresPerE6Lon() const { return mMetresPerE6Lon; }
 
 private:
     float mMetresPerE6Lon = 0;

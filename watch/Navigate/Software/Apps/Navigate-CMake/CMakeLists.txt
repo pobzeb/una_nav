@@ -68,6 +68,11 @@ set(GUI_INCLUDE_DIRS
 set(GUI_COMPILE_DEFINITIONS
     ${UNA_SDK_DEFINES_GUI_LVGL}
 )
+# -DNAV_TILE_STATS=ON: the map writes tiles/stats.txt (rebuild times), for measuring on the watch.
+option(NAV_TILE_STATS "Write map tile timing to tiles/stats.txt" OFF)
+if(NAV_TILE_STATS)
+    list(APPEND GUI_COMPILE_DEFINITIONS NAV_TILE_STATS)
+endif()
 # LVGL's software renderer recurses deeper than TouchGFX; give the GUI task
 # more stack than the 10 KB default.
 set(GUI_STACK_SIZE "24*1024")

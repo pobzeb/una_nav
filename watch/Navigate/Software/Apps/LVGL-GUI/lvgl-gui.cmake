@@ -16,4 +16,5 @@ set(GUI_APP_INCLUDE_DIRS
 set(GUI_SHARED_LIBS_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/../../Libs/Sources/Route.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../Libs/Sources/MapProjection.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../Libs/Sources/MapTiles.cpp
 )
