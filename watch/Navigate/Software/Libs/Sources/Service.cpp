@@ -172,6 +172,7 @@ void Service::onGuiStopped()
         mHasFix = false;
         mTracker.lostFix();
     }
+    mHeading.reset();
     writeStatusIfChanged(false);
 }
 
@@ -212,6 +213,7 @@ void Service::onSdlNewData(uint16_t handle, SDK::Sensor::DataBatch& data)
         if (mHasFix) {
             mHasFix = false;
             mTracker.lostFix();
+            mHeading.reset();
             writeStatusIfChanged(false);
             sendView();
         }
@@ -221,6 +223,7 @@ void Service::onSdlNewData(uint16_t handle, SDK::Sensor::DataBatch& data)
     mHasFix = true;
     mLatE6 = toE6(parser.getLatitude());
     mLonE6 = toE6(parser.getLongitude());
+    mHeading.update(mLatE6, mLonE6, mKernel.sys.getTimeMs());
 
     onAlert(mTracker.update(mLatE6, mLonE6, mKernel.sys.getTimeMs()));
     writeStatusIfChanged(false);
@@ -278,9 +281,12 @@ void Service::writeStatusIfChanged(bool force)
     }
 
     char line[96];
-    const int len = snprintf(line, sizeof(line), "NAVSTATUS 1 %lu %s %u %ld %ld\n",
+    // The heading (degrees, -1 unknown) lets the phone plan a reroute that starts the way the
+    // user is going; without it the planner may assume the opposite direction.
+    const int len = snprintf(line, sizeof(line), "NAVSTATUS 1 %lu %s %u %ld %ld %d\n",
                              static_cast<unsigned long>(routeId), stateName(state), step,
-                             static_cast<long>(mHasFix ? mLatE6 : 0), static_cast<long>(mHasFix ? mLonE6 : 0));
+                             static_cast<long>(mHasFix ? mLatE6 : 0), static_cast<long>(mHasFix ? mLonE6 : 0),
+                             static_cast<int>(mHasFix ? mHeading.degrees(now) : Nav::Heading::kUnknown));
     if (len <= 0 || static_cast<size_t>(len) >= sizeof(line)) {
         return;
     }
@@ -324,14 +330,18 @@ void Service::sendView()
     }
     if (route) {
         const Nav::Step& step = route->steps[mTracker.nextStep()];
+        // Far from the next turn the screen says "continue" straight ahead, so a turn that is
+        // still several intersections away isn't mistaken for the next one.
+        const bool continuing = mTracker.state() == Nav::NavState::OnRoute && !mTracker.nextIsNear();
+        view->data.continuing = continuing ? 1 : 0;
         view->data.routeId = route->id;
-        view->data.maneuver = step.type;
+        view->data.maneuver = continuing ? static_cast<uint8_t>(Nav::STRAIGHT) : step.type;
         view->data.units = static_cast<uint8_t>(route->units);
         view->data.step = mTracker.nextStep();
         view->data.stepCount = route->stepCount;
         view->data.toNextM = static_cast<uint32_t>(mTracker.distanceToNextM());
         view->data.remainingM = static_cast<uint32_t>(mTracker.remainingM());
-        std::strncpy(view->data.text, step.text, Nav::kMaxStepText);
+        std::strncpy(view->data.text, continuing ? "" : step.text, Nav::kMaxStepText);
         view->data.text[Nav::kMaxStepText] = '\0';
     }
     view.send();

@@ -174,12 +174,14 @@ void MapScreen::redraw()
         r.toLocal(mView.latE6, mView.lonE6, ux, uy);
     }
     // The whole-route view takes the framing of the map's overview when it has one, so the
-    // line and the picture agree; otherwise (and close up) it is worked out from the route.
-    const bool wholeRoute = mZoom == Nav::kZoomWholeRoute;
-    Nav::MapView view;
-    if (!(wholeRoute && mTiles->overviewView(view))) {
-        view = Nav::makeView(r, mZoom, mView.hasFix, ux, uy);
+    // line and the picture agree. A short route's whole view can be closer than the close-up:
+    // then both zoom steps show the whole route.
+    Nav::MapView whole;
+    if (!mTiles->overviewView(whole)) {
+        whole = Nav::makeView(r, Nav::kZoomWholeRoute, mView.hasFix, ux, uy);
     }
+    const bool wholeRoute = Nav::showWholeRoute(mZoom, whole.metresPerPixel);
+    const Nav::MapView view = wholeRoute ? whole : Nav::makeView(r, mZoom, mView.hasFix, ux, uy);
     if (mVisible) {
         mTiles->show(view, wholeRoute);
     }
@@ -221,7 +223,7 @@ void MapScreen::redraw()
         case CustomMessage::VIEW_ON: {
             char distance[16];
             Nav::formatDistance(static_cast<float>(mView.toNextM), units, distance, sizeof(distance));
-            snprintf(top, sizeof(top), "%s %s", Nav::maneuverLabel(mView.maneuver), distance);
+            snprintf(top, sizeof(top), "%s %s", mView.continuing ? "CONTINUE" : Nav::maneuverLabel(mView.maneuver), distance);
             break;
         }
         case CustomMessage::VIEW_OFF:     snprintf(top, sizeof(top), "OFF ROUTE"); break;

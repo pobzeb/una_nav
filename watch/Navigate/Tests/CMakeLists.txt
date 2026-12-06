@@ -50,6 +50,7 @@ add_executable(app-tests
     MapProjection_test.cpp
     MapTiles_test.cpp
     Residency_test.cpp
+    Heading_test.cpp
     ArrowGlyphs_test.cpp
     # App code under test
     "${APP_LIBS}/Sources/Route.cpp"
@@ -57,6 +58,7 @@ add_executable(app-tests
     "${APP_LIBS}/Sources/MapProjection.cpp"
     "${APP_LIBS}/Sources/MapTiles.cpp"
     "${APP_LIBS}/Sources/Residency.cpp"
+    "${APP_LIBS}/Sources/Heading.cpp"
 )
 target_include_directories(app-tests PRIVATE
     "${APP_LIBS}/Header"

@@ -58,6 +58,12 @@ MapView makeView(const Route& route, int zoom, bool hasUser, float userX, float 
     return v;
 }
 
+bool showWholeRoute(int zoom, float wholeRouteMpp)
+{
+    if (zoom >= kZoomWholeRoute || zoom < 0) return true;
+    return wholeRouteMpp <= kZoomMetresPerPixel[zoom];
+}
+
 size_t projectRoute(const Route& route, const MapView& view, ScreenPoint* out, size_t cap, int32_t minStepPx)
 {
     if (cap == 0 || route.pointCount == 0) return 0;

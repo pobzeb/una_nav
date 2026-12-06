@@ -45,6 +45,13 @@ struct MapView {
 MapView makeView(const Route& route, int zoom, bool hasUser, float userX, float userY);
 
 /**
+ * Whether zoom step @p zoom shows the whole-route framing: the whole-route
+ * step itself, or a close-up that would be wider than the whole route (a short
+ * route, whose framing @p wholeRouteMpp is closer than the close-up).
+ */
+bool showWholeRoute(int zoom, float wholeRouteMpp);
+
+/**
  * Project the route line, dropping points closer than @p minStepPx to the
  * last kept one. Writes at most @p cap points and returns how many. The first
  * and last points are always kept.

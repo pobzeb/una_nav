@@ -49,6 +49,10 @@ public:
     uint16_t nextStep() const { return mNextStep; }
     /// Metres along the route to the next maneuver.
     float distanceToNextM() const { return mToNextM; }
+
+    /// The next maneuver is within the "coming up" distance (the Approaching alert's):
+    /// closer than this the screen shows the turn, further away "continue" straight ahead.
+    bool nextIsNear() const { return mToNextM <= mTune.approachM; }
     /// Metres along the route to the end.
     float remainingM() const { return mRemainingM; }
     /// Metres from the route line at the last fix.

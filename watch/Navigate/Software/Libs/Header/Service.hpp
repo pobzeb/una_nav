@@ -2,6 +2,7 @@
 #define __SERVICE_HPP__
 
 #include "Commands.hpp"
+#include "Heading.hpp"
 #include "Residency.hpp"
 #include "Route.hpp"
 #include "RouteTracker.hpp"
@@ -48,6 +49,7 @@ private:
     SDK::Kernel&            mKernel;
     SDK::Sensor::Connection mSensorGPS;
     Nav::RouteTracker       mTracker;
+    Nav::Heading            mHeading;
     Nav::Route*             mActive;     ///< the route being followed
     Nav::Route*             mIncoming;   ///< scratch for reading a new one
     uint32_t                mRejectedId; ///< a route that failed to parse (don't retry it)

@@ -34,6 +34,14 @@ TEST(MapProjection, NorthUpScreenAxes)
     EXPECT_EQ(ne.y, 100);
 }
 
+TEST(MapProjection, ShortRoutesShowTheWholeRouteAtBothSteps)
+{
+    EXPECT_TRUE(showWholeRoute(kZoomWholeRoute, 40.0f));                         // the whole-route step
+    EXPECT_FALSE(showWholeRoute(0, 40.0f));                                     // a long route: close-up
+    EXPECT_TRUE(showWholeRoute(0, 1.5f));                                       // shorter than the close-up's span
+    EXPECT_TRUE(showWholeRoute(0, kZoomMetresPerPixel[0]));                     // equal: no point zooming
+}
+
 TEST(MapProjection, ZoomedViewFollowsTheUser)
 {
     auto r = loadL();
