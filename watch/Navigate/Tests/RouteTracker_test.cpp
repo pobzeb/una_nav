@@ -72,6 +72,15 @@ TEST_F(Tracker, CountsDownToTheTurn)
     EXPECT_NEAR(tracker.offsetM(), 3.0f, 0.5f);
 }
 
+TEST_F(Tracker, NearTheTurnOnlyWithinTheApproachDistance)
+{
+    // Walking: the "coming up" distance is 60 m, so the screen says "continue" until then.
+    walk(0, 400);
+    EXPECT_FALSE(tracker.nextIsNear());    // 100 m to the corner
+    walk(405, 445);
+    EXPECT_TRUE(tracker.nextIsNear());     // 55 m to the corner
+}
+
 TEST_F(Tracker, AlertsOnceEachBeforeTheTurnThenArrives)
 {
     const auto alerts = walk(0, 1000);

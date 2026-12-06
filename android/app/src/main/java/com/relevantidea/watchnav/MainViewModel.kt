@@ -116,10 +116,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (s.apiKey.isBlank()) return say("Add your OpenRouteService API key in Settings.")
         _ui.update { it.copy(busy = true, message = "Finding your location...") }
         viewModelScope.launch {
-            val here = Locator.current(context)
+            val here = Locator.currentFix(context)
             _ui.update { it.copy(busy = false, message = null) }
             if (here == null) return@launch say("Could not get your location. Is location on?")
-            NavService.start(context, device, s.apiKey.trim(), s.profile, s.units, dest, here, s.sendMap)
+            NavService.start(context, device, s.apiKey.trim(), s.profile, s.units, dest, here.position, here.headingDeg, s.sendMap)
             if (s.openGoogleMaps) openGoogleMapsNavigation(dest, s.profile)
         }
     }

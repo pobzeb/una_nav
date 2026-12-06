@@ -86,4 +86,13 @@ class WatchFilesTest {
         assertNull(WatchFiles.parseStatus("NAVSTATUS 2 42 on 1 0 0"))     // other version
         assertNull(WatchFiles.parseStatus("NAVSTATUS 1 42 lost 1 0 0"))
     }
+
+    @Test
+    fun parsesTheHeadingWhenThereIsOne() {
+        assertNull(WatchFiles.parseStatus("NAVSTATUS 1 42 off 3 45004921 -92997467\n")!!.headingDeg)   // older watch app
+        assertEquals(270, WatchFiles.parseStatus("NAVSTATUS 1 42 off 3 45004921 -92997467 270\n")!!.headingDeg)
+        assertNull(WatchFiles.parseStatus("NAVSTATUS 1 42 off 3 45004921 -92997467 -1")!!.headingDeg)      // unknown
+        assertNull(WatchFiles.parseStatus("NAVSTATUS 1 42 off 3 45004921 -92997467 400")!!.headingDeg)     // nonsense
+        assertNull(WatchFiles.parseStatus("NAVSTATUS 1 42 off 3 45004921 -92997467 90 x"))                // too many fields
+    }
 }

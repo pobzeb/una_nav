@@ -32,6 +32,7 @@ namespace CustomMessage {
         uint8_t  maneuver   = 0;           ///< Nav::ManeuverType of the next step
         uint8_t  units      = 0;           ///< Nav::Units
         uint8_t  hasFix     = 0;           ///< latE6/lonE6 are a current GPS fix
+        uint8_t  continuing = 0;           ///< the next turn is still far: show "continue" straight ahead
         uint32_t routeId    = 0;           ///< route being followed, 0 if none
         int32_t  latE6      = 0;           ///< user position
         int32_t  lonE6      = 0;

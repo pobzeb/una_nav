@@ -6,6 +6,15 @@ import org.junit.Test
 /** Responses shaped like OpenRouteService's documented GeoJSON output. */
 class OrsParseTest {
 
+    @Test
+    fun routeRequestCarriesTheStartHeading() {
+        val withHeading = routeRequest(LatLon(45.0, -93.0), LatLon(45.01, -92.99), 270)
+        assertEquals("[[270,45],[]]", withHeading.getJSONArray("bearings").toString())
+        assertEquals("[[-93,45],[-92.99,45.01]]", withHeading.getJSONArray("coordinates").toString())
+        val without = routeRequest(LatLon(45.0, -93.0), LatLon(45.01, -92.99), null)
+        assertEquals(false, without.has("bearings"))
+    }
+
     private val directions = """
         {"type":"FeatureCollection","bbox":[-93.0,45.0,-92.99,45.01],
          "features":[{"bbox":[-93.0,45.0,-92.99,45.01],"type":"Feature",

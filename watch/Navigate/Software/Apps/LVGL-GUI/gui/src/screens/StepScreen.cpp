@@ -93,7 +93,7 @@ void StepScreen::update(const CustomMessage::NavViewData& view)
 
     switch (view.state) {
         case CustomMessage::VIEW_ON:
-            lv_label_set_text(mHeading, Nav::maneuverLabel(view.maneuver));
+            lv_label_set_text(mHeading, view.continuing ? "CONTINUE" : Nav::maneuverLabel(view.maneuver));
             lv_obj_set_style_text_color(mHeading, Draw::rgb(Color::YELLOW), LV_PART_MAIN);
             mArrow->set(view.maneuver);
             mArrow->setHidden(false);
