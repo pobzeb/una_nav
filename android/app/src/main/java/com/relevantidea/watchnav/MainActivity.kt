@@ -16,6 +16,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -46,6 +47,7 @@ class MainActivity : Activity() {
         const val PREF_DEVICE = "device"
         const val PREF_PROFILE = "profile"
         const val PREF_UNITS = "units"
+        const val PREF_SEND_MAP = "sendMap"
         const val REQUEST_PERMISSIONS = 1
         const val LOCATION_TIMEOUT_MS = 20_000L
         val PERMISSIONS = arrayOf(
@@ -67,6 +69,7 @@ class MainActivity : Activity() {
     private lateinit var keyEdit: EditText
     private lateinit var profileSpinner: Spinner
     private lateinit var unitsSpinner: Spinner
+    private lateinit var sendMapBox: CheckBox
     private lateinit var searchEdit: EditText
     private lateinit var resultsList: ListView
     private lateinit var selectedText: TextView
@@ -133,6 +136,10 @@ class MainActivity : Activity() {
             setSelection(Units.entries.indexOfFirst { it.name == prefs.getString(PREF_UNITS, defaultUnits.name) }
                 .coerceAtLeast(0))
         }
+        sendMapBox = CheckBox(this).apply {
+            text = "Send map to watch (uses mobile data)"
+            isChecked = prefs.getBoolean(PREF_SEND_MAP, true)
+        }
         searchEdit = EditText(this).apply {
             hint = "Where to?"
             isSingleLine = true
@@ -162,6 +169,7 @@ class MainActivity : Activity() {
         row.addView(profileSpinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(unitsSpinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         root.addView(row)
+        root.addView(sendMapBox)
         root.addView(label("Destination"))
         val searchRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         searchRow.addView(searchEdit, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -193,6 +201,7 @@ class MainActivity : Activity() {
             .putString(PREF_KEY, keyEdit.text.toString().trim())
             .putString(PREF_PROFILE, Profile.entries[profileSpinner.selectedItemPosition].name)
             .putString(PREF_UNITS, Units.entries[unitsSpinner.selectedItemPosition].name)
+            .putBoolean(PREF_SEND_MAP, sendMapBox.isChecked)
             .putString(PREF_DEVICE, devices.getOrNull(deviceSpinner.selectedItemPosition)?.address)
             .apply()
     }
@@ -244,7 +253,7 @@ class MainActivity : Activity() {
                 this@MainActivity, device!!.address, key,
                 Profile.entries[profileSpinner.selectedItemPosition],
                 Units.entries[unitsSpinner.selectedItemPosition],
-                dest!!, here,
+                dest!!, here, sendMapBox.isChecked,
             )
         }
     }

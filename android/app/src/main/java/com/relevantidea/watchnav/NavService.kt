@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.os.SystemClock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,9 +24,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.CRC32
 
 /** What the screen shows about the running navigation. */
 data class NavUiState(
@@ -54,6 +57,7 @@ class NavService : Service() {
         private const val EXTRA_DEST_LON = "destLon"
         private const val EXTRA_FROM_LAT = "fromLat"
         private const val EXTRA_FROM_LON = "fromLon"
+        private const val EXTRA_SEND_MAP = "sendMap"
         private const val ACTION_STOP = "stop"
 
         private const val CHANNEL = "navigation"
@@ -61,13 +65,17 @@ class NavService : Service() {
         private const val STATUS_POLL_MS = 5_000L
         private const val REROUTE_MIN_GAP_MS = 20_000L
         private const val MAX_LOG = 60
+        private const val MAP_SEND_TRIES = 3
+        private const val PRIORITY_SETTLE_MS = 500L
+        /** The last map sent, kept on the phone (app storage) so it can be checked with tools/maptiles. */
+        private const val MAP_COPY = "routemap-last.bin"
 
         private val _state = MutableStateFlow(NavUiState())
         val state: StateFlow<NavUiState> = _state
 
         fun start(
             context: Context, deviceAddress: String, apiKey: String, profile: Profile, units: Units,
-            destination: Place, from: LatLon,
+            destination: Place, from: LatLon, sendMap: Boolean,
         ) {
             val i = Intent(context, NavService::class.java)
                 .putExtra(EXTRA_DEVICE, deviceAddress)
@@ -79,6 +87,7 @@ class NavService : Service() {
                 .putExtra(EXTRA_DEST_LON, destination.position.lon)
                 .putExtra(EXTRA_FROM_LAT, from.lat)
                 .putExtra(EXTRA_FROM_LON, from.lon)
+                .putExtra(EXTRA_SEND_MAP, sendMap)
             context.startForegroundService(i)
         }
 
@@ -119,7 +128,7 @@ class NavService : Service() {
                 OrsClient(intent.getStringExtra(EXTRA_KEY).orEmpty()),
                 Profile.valueOf(intent.getStringExtra(EXTRA_PROFILE) ?: Profile.WALK.name),
                 Units.valueOf(intent.getStringExtra(EXTRA_UNITS) ?: Units.IMPERIAL.name),
-                destination, from,
+                destination, from, intent.getBooleanExtra(EXTRA_SEND_MAP, true),
             )
         }
         return START_NOT_STICKY
@@ -135,6 +144,7 @@ class NavService : Service() {
 
     private suspend fun runSession(
         address: String, ors: OrsClient, profile: Profile, units: Units, destination: Place, from: LatLon,
+        sendMap: Boolean,
     ) {
         _state.update { NavUiState(running = true, destination = destination.label, status = "Planning route", log = it.log) }
         val device = getSystemService(BluetoothManager::class.java)?.adapter?.getRemoteDevice(address)
@@ -147,6 +157,34 @@ class NavService : Service() {
         var pending: String? = null     // route.txt still to be delivered
         var lastRerouteAt = 0L
         var arrived = false
+        // The route's map: built in the background after each route, sent once route.txt is out.
+        val builder = RouteMapBuilder(OverpassClient()) { msg -> log(msg) }
+        var mapJob: Job? = null
+        var mapReady: Pair<Long, ByteArray>? = null
+        var mapTries = 0
+
+        fun buildMap(id: Long, route: Route) {
+            mapJob?.cancel()
+            mapReady = null
+            mapTries = 0
+            mapJob = scope.launch {
+                try {
+                    val r = builder.build(id, route.points)
+                    if (id != routeId) return@launch   // a newer route replaced it meanwhile
+                    mapReady = id to r.bytes
+                    log("map: ${r.tiles} tiles, ${r.bytes.size / 1024} KB, built in ${r.millis / 1000.0} s")
+                    try {
+                        File(getExternalFilesDir(null), MAP_COPY).writeBytes(r.bytes)
+                    } catch (e: Exception) {
+                        // the copy is only for checking; the watch's map does not depend on it
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log("map not built: ${e.message}")
+                }
+            }
+        }
 
         fun nextId(): Long {
             routeId = maxOf(routeId + 1, System.currentTimeMillis() / 1000)
@@ -157,6 +195,7 @@ class NavService : Service() {
             val route = ors.route(profile, origin, destination.position)
             pending = WatchFiles.encodeRoute(nextId(), route, profile, units)
             log("$why: ${route.steps.size} steps, ${route.distanceM.toInt()} m")
+            if (sendMap) buildMap(routeId, route)
             true
         } catch (e: Exception) {
             log("route failed: ${e.message}")
@@ -182,6 +221,12 @@ class NavService : Service() {
                     fts.writeFile(WatchFiles.ROUTE, text.toByteArray(Charsets.US_ASCII))
                     pending = null
                     log("route $routeId sent to the watch")
+                }
+                val map = mapReady
+                if (map != null && pending == null && map.first == routeId) {
+                    mapReady = null
+                    setStatus("Sending the map to the watch")
+                    if (!sendRouteMap(fts, map.second) && ++mapTries < MAP_SEND_TRIES) mapReady = map
                 }
                 val status = WatchFiles.parseStatus(fts.readFile(WatchFiles.STATUS)?.toString(Charsets.US_ASCII))
                 when {
@@ -211,7 +256,36 @@ class NavService : Service() {
             }
             delay((STATUS_POLL_MS - (SystemClock.elapsedRealtime() - tickStart)).coerceAtLeast(0))
         }
+        mapJob?.cancel()
         if (arrived) finish()
+    }
+
+    /**
+     * Write routemap.bin, then have the watch check its CRC. Only this one file
+     * of the app's own is written; nothing is deleted or moved. On a failure
+     * the caller retries; a throw (link lost) leaves it for the next connection.
+     */
+    private suspend fun sendRouteMap(fts: FtsClient, bytes: ByteArray): Boolean {
+        val start = SystemClock.elapsedRealtime()
+        val fast = fts.protocolVersion >= FtsClient.FAST_TRANSFER_VERSION
+        fts.setHighPriority(true)
+        delay(PRIORITY_SETTLE_MS)
+        try {
+            val ok = if (fast) {
+                val rewinds = fts.writeFileWindowed(WatchFiles.ROUTE_MAP, bytes)
+                if (rewinds > 0) log("map: $rewinds resends")
+                val crc = CRC32().apply { update(bytes) }.value
+                fts.digest(WatchFiles.ROUTE_MAP) == (bytes.size to crc)
+            } else {
+                fts.writeFile(WatchFiles.ROUTE_MAP, bytes)
+                true
+            }
+            val seconds = (SystemClock.elapsedRealtime() - start) / 1000.0
+            log(if (ok) "map sent: ${bytes.size / 1024} KB in $seconds s" else "map check failed after $seconds s")
+            return ok
+        } finally {
+            fts.setHighPriority(false)
+        }
     }
 
     private fun stopNavigation() {

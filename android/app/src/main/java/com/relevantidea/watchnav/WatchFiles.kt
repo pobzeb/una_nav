@@ -36,6 +36,7 @@ object WatchFiles {
     const val FOLDER = "/Apps/Navigate"
     const val ROUTE = "$FOLDER/route.txt"
     const val STATUS = "$FOLDER/status.txt"
+    const val ROUTE_MAP = "$FOLDER/routemap.bin"
 
     const val FORMAT_VERSION = 1
     const val MAX_POINTS = 1000
