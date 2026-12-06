@@ -12,22 +12,24 @@ import java.net.URLEncoder
 data class Place(val label: String, val position: LatLon)
 
 /**
- * OpenRouteService (api.openrouteservice.org): address search and directions.
- * The API key is the user's own, from their OpenRouteService account.
+ * OpenRouteService, hosted by HeiGIT: address search (Pelias) and directions.
+ * The API key is the user's own, from their OpenRouteService account. The
+ * old api.openrouteservice.org host was retired on 2026-11-24.
  */
 class OrsClient(private val apiKey: String) {
 
     class OrsException(message: String) : IOException(message)
 
     private companion object {
-        const val BASE = "https://api.openrouteservice.org"
+        const val GEOCODE_URL = "https://api.heigit.org/pelias/v1/search"
+        const val DIRECTIONS_URL = "https://api.heigit.org/openrouteservice/v2/directions"
         const val TIMEOUT_MS = 15_000
         const val SEARCH_RESULTS = 6
     }
 
     /** Places matching [text], nearest to [near] first when given. */
     suspend fun search(text: String, near: LatLon?): List<Place> = withContext(Dispatchers.IO) {
-        val q = StringBuilder("$BASE/geocode/search?size=$SEARCH_RESULTS")
+        val q = StringBuilder("$GEOCODE_URL?size=$SEARCH_RESULTS")
             .append("&text=").append(URLEncoder.encode(text, "UTF-8"))
         if (near != null) q.append("&focus.point.lat=${near.lat}&focus.point.lon=${near.lon}")
         parsePlaces(request(q.toString(), body = null))
@@ -41,7 +43,7 @@ class OrsClient(private val apiKey: String) {
             .put("instructions", true)
             .put("units", "m")
             .put("language", "en")
-        parseRoute(request("$BASE/v2/directions/${profile.orsName}/geojson", body.toString()))
+        parseRoute(request("$DIRECTIONS_URL/${profile.orsName}/geojson", body.toString()))
     }
 
     private fun request(url: String, body: String?): String {
