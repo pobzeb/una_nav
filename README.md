@@ -94,7 +94,8 @@ The watch shows up as a USB drive named **UNA WATCH**.
 3. Copy **only** the `.uapp` file into `Apps/Navigate/`.
 4. On macOS, delete the hidden `._Navigate_<version>.uapp` file that the Finder adds next to it
    (`rm "/Volumes/UNA WATCH/Apps/Navigate/._"*`). The watch does not need it.
-5. Eject the drive safely, unplug the watch, then restart the watch.
+5. Eject the drive safely, unplug the watch, then restart the watch. Navigate starts in the
+   background at boot, so the restart matters.
 6. Open the app list (top-right button) and check that **Navigate** is there.
 
 Be careful with the watch's drive. Copy only the files you mean to, and always eject before
@@ -150,7 +151,9 @@ Watch Nav remembers these settings.
 
 ## Navigating
 
-1. On the watch, open **Navigate**. It waits for a route.
+1. Navigate opens on the watch by itself when a route arrives, so there's nothing to do on the
+   watch. It waits in the background with the GPS off, checks for a new route every 5 seconds,
+   and buzzes twice when it opens. You can also open it by hand from the app list.
 2. On the phone, give Watch Nav a destination. Either:
    - type a place or address in **Where to?** and press search on the keyboard, then pick a
      result (nearest first, with distances); or
@@ -174,6 +177,9 @@ Watch Nav runs as a foreground service with a notification.
 | **L1** (top left) | | close-up around you (2 m per pixel) |
 | **L2** (bottom left) | | the whole route |
 | **R2** (bottom right) | leave the app | leave the app |
+
+Leaving the app turns the watch's GPS off. Navigate stays closed for that route and opens again
+for the next one, for example a reroute or a new trip.
 
 The map shows the route in cyan, you as a white dot (red when off route), the next turn as a yellow
 ring and the destination as a red square. Away from the route, or before the map has arrived, the
