@@ -24,6 +24,15 @@ object MapStyle {
 
     data class AreaStyle(val colour: Int, val maxMpp: Double, val order: Int)
 
+    /**
+     * The coarsest scale the style is tuned for. The overview of a long route can be coarser
+     * still: there, what shows at this scale keeps showing, instead of the map going blank.
+     */
+    const val COARSEST_MPP = 32.0
+
+    /** Whether something hidden at scales coarser than [maxMpp] is drawn at [mpp]. */
+    fun visible(maxMpp: Double, mpp: Double): Boolean = minOf(mpp, COARSEST_MPP) <= maxMpp
+
     val LINES: Map<Pair<String, String>, LineStyle> = mapOf(
         ("highway" to "motorway") to LineStyle(MAJOR, 16.0, 2, 32.0, 60),
         ("highway" to "trunk") to LineStyle(MAJOR, 14.0, 2, 32.0, 59),

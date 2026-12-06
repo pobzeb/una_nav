@@ -29,7 +29,7 @@ object MapRenderer {
         val max = Metres((left + width) * mpp + mpp, -top * mpp + mpp)
 
         for (f in features) {
-            if (mpp > f.maxMpp) continue
+            if (!MapStyle.visible(f.maxMpp, mpp)) continue
             val line = f.line
             val grow = if (line != null) line.widthM else 0.0
             if (!f.overlaps(Metres(min.x - grow, min.y - grow), Metres(max.x + grow, max.y + grow))) continue

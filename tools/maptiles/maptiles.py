@@ -254,6 +254,16 @@ def parse_route_map(data: bytes) -> dict:
 # 64 colours on a black watch face. The route is cyan, the user white, the next
 # turn yellow and the destination red, so the map avoids those.
 
+# The coarsest scale the style is tuned for. The overview of a long route can be coarser still:
+# there, what shows at this scale keeps showing, instead of the map going blank.
+COARSEST_MPP = 32.0
+
+
+def visible(max_mpp: float, mpp: float) -> bool:
+    """Whether something hidden at scales coarser than max_mpp is drawn at mpp."""
+    return min(mpp, COARSEST_MPP) <= max_mpp
+
+
 BLACK = colour(0, 0, 0)
 WATER = colour(0, 0, 1)
 GREEN = colour(0, 1, 0)
@@ -464,7 +474,7 @@ def render_image(features: list[Feature], ids: list[int], mpp: float, left: floa
     for i in ids:
         f = features[i]
         style = f.style
-        if mpp > style.max_mpp:
+        if not visible(style.max_mpp, mpp):
             continue
         if f.kind == "line":
             line_width = max(style.min_px, round(style.width_m / mpp))
