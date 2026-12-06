@@ -14,15 +14,16 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
 
 /**
- * Minimal client for the UNA Watch BLE File Transfer Service (classic,
- * protocol version 4 operations only), as documented in the UNA SDK's
- * Docs/BLE-File-Transfer-Service.md. Every call is serialised: one GATT
- * operation and one FTS command at a time.
+ * Minimal client for the UNA Watch BLE File Transfer Service, as documented in
+ * the UNA SDK's Docs/BLE-File-Transfer-Service.md: the classic protocol
+ * version 4 operations, plus windowed writes and DIGEST from version 5. Every
+ * call is serialised: one GATT operation and one FTS command at a time.
  */
 @SuppressLint("MissingPermission") // the activity holds BLUETOOTH_CONNECT before creating this
 class FtsClient(
@@ -46,8 +47,20 @@ class FtsClient(
         private const val CMD_WRITE = 0x20
         private const val CMD_WRITE_PACING = 0x21
         private const val CMD_WRITE_DATA = 0x22
+        private const val CMD_DELETE = 0x30
+        private const val CMD_DELETE_STATUS = 0x31
         private const val CMD_LISTDIR = 0x50
         private const val CMD_LISTDIR_ENTRY = 0x51
+        private const val CMD_DIGEST = 0x70
+        private const val CMD_DIGEST_STATUS = 0x71
+
+        /** First protocol version with windowed writes and DIGEST. */
+        const val FAST_TRANSFER_VERSION = 5
+        /** Unacknowledged bytes allowed in a windowed write (the SDK's recommendation). */
+        const val DEFAULT_WRITE_WINDOW = 2048
+        /** No ACK progress for this long in a windowed write: a chunk was lost, resend from the last ACK. */
+        private const val WRITE_STALL_MS = 400L
+        private const val MAX_REWINDS = 50
 
         private const val STATUS_OK = 0x01
         private const val STATUS_NO_FILE = 0x03
@@ -174,6 +187,14 @@ class FtsClient(
         log("connected to ${device.address}")
     }
 
+    /** Ask Android for a short connection interval (faster transfers, more power) or the balanced default. */
+    fun setHighPriority(high: Boolean): Boolean {
+        val g = gatt ?: return false
+        return g.requestConnectionPriority(
+            if (high) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_BALANCED
+        )
+    }
+
     fun close() {
         gatt?.close()
         gatt = null
@@ -209,6 +230,90 @@ class FtsClient(
             send(chunk.array())
             pacing = awaitResponse(CMD_WRITE_PACING)
         }
+    }
+
+    /**
+     * Write a whole file with the version 5 credit window: chunks go out back to back while at most
+     * [window] bytes are unacknowledged. A stall rewinds to the last ACK (go-back-N). Returns how
+     * many times it had to rewind.
+     */
+    suspend fun writeFileWindowed(path: String, data: ByteArray, window: Int = DEFAULT_WRITE_WINDOW): Int =
+        mutex.withLock {
+            drainNotifications()
+            val p = path.toByteArray(Charsets.UTF_8)
+            send(
+                le(20 + p.size)
+                    .put(CMD_WRITE.toByte()).put(0)
+                    .putShort(p.size.toShort())
+                    .putInt(0)
+                    .putLong(System.currentTimeMillis() * 1_000_000)
+                    .putInt(data.size)
+                    .put(p).array()
+            )
+            val total = data.size
+            var acked = total - pacingFreeSpace(awaitResponse(CMD_WRITE_PACING), path)
+            var sent = acked
+            var rewinds = 0
+            val maxChunk = mtu - ATT_OVERHEAD - WRITE_DATA_HEADER
+            while (acked < total) {
+                if (sent < acked) sent = acked   // a late ACK overtook a rewind
+                while (sent < total && sent - acked < window) {
+                    val n = minOf(maxChunk, total - sent)
+                    send(
+                        le(WRITE_DATA_HEADER + n)
+                            .put(CMD_WRITE_DATA.toByte()).put(STATUS_OK.toByte()).putShort(0)
+                            .putInt(sent).putInt(n)
+                            .put(data, sent, n).array()
+                    )
+                    sent += n
+                    // Take any ACKs that have arrived without waiting.
+                    while (true) {
+                        val r = notifications.tryReceive().getOrNull() ?: break
+                        if ((r[0].toInt() and 0xFF) == CMD_WRITE_PACING) {
+                            acked = maxOf(acked, total - pacingFreeSpace(r, path))
+                        }
+                    }
+                }
+                if (acked >= total) break
+                val r = withTimeoutOrNull(WRITE_STALL_MS) {
+                    var ack: ByteArray
+                    do { ack = notifications.receive() } while ((ack[0].toInt() and 0xFF) != CMD_WRITE_PACING)
+                    ack
+                }
+                val before = acked
+                if (r != null) acked = maxOf(acked, total - pacingFreeSpace(r, path))
+                if (r == null && acked == before) {
+                    sent = acked   // nothing moved: a chunk or its ACK was lost, resend from the last ACK
+                    rewinds++
+                    if (rewinds > MAX_REWINDS) throw FtsException("write $path: no progress at $acked of $total")
+                }
+            }
+            drainNotifications()   // late duplicates of the terminal ACK
+            rewinds
+        }
+
+    /** Size and CRC-32 of a file as the watch computes them (version 5), or null when it does not exist. */
+    suspend fun digest(path: String): Pair<Int, Long>? = mutex.withLock {
+        drainNotifications()
+        val p = path.toByteArray(Charsets.UTF_8)
+        send(le(4 + p.size).put(CMD_DIGEST.toByte()).put(0).putShort(p.size.toShort()).put(p).array())
+        val r = awaitResponse(CMD_DIGEST_STATUS)
+        val status = r[1].toInt() and 0xFF
+        if (status == STATUS_NO_FILE) return@withLock null
+        if (status != STATUS_OK) throw FtsException("digest $path: status $status")
+        val b = le(r)
+        b.getInt(4) to (b.getInt(8).toLong() and 0xFFFFFFFFL)
+    }
+
+    /** Delete a file. False if it did not exist. */
+    suspend fun delete(path: String): Boolean = mutex.withLock {
+        drainNotifications()
+        val p = path.toByteArray(Charsets.UTF_8)
+        send(le(4 + p.size).put(CMD_DELETE.toByte()).put(0).putShort(p.size.toShort()).put(p).array())
+        val status = awaitResponse(CMD_DELETE_STATUS)[1].toInt() and 0xFF
+        if (status == STATUS_NO_FILE) return@withLock false
+        if (status != STATUS_OK) throw FtsException("delete $path: status $status")
+        true
     }
 
     /** Read a whole file, or null when it does not exist. */
@@ -298,6 +403,12 @@ class FtsClient(
             log("ignored notification 0x%02x (%d B)".format(n.firstOrNull() ?: 0, n.size))
         }
         @Suppress("UNREACHABLE_CODE") ByteArray(0)
+    }
+
+    private fun pacingFreeSpace(pacing: ByteArray, path: String): Int {
+        val status = pacing[1].toInt() and 0xFF
+        if (status != STATUS_OK) throw FtsException("write $path: status $status")
+        return le(pacing).getInt(16)
     }
 
     private fun drainNotifications() {

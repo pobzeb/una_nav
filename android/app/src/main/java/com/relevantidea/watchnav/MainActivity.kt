@@ -71,6 +71,7 @@ class MainActivity : Activity() {
     private lateinit var resultsList: ListView
     private lateinit var selectedText: TextView
     private lateinit var startButton: Button
+    private lateinit var speedButton: Button
     private lateinit var statusText: TextView
     private lateinit var logText: TextView
 
@@ -148,6 +149,7 @@ class MainActivity : Activity() {
         }
         selectedText = TextView(this).apply { text = "No destination yet" }
         startButton = Button(this).apply { text = "Start navigation"; setOnClickListener { startOrStop() } }
+        speedButton = Button(this).apply { text = "BLE speed test"; setOnClickListener { speedTest() } }
         statusText = TextView(this).apply { textSize = 16f }
         logText = TextView(this).apply { textSize = 12f; typeface = android.graphics.Typeface.MONOSPACE }
 
@@ -169,6 +171,7 @@ class MainActivity : Activity() {
         resultsList.visibility = View.GONE
         root.addView(selectedText)
         root.addView(startButton)
+        root.addView(speedButton)
         root.addView(statusText)
         root.addView(logText)
         setContentView(ScrollView(this).apply { addView(root) })
@@ -243,6 +246,35 @@ class MainActivity : Activity() {
                 Units.entries[unitsSpinner.selectedItemPosition],
                 dest!!, here,
             )
+        }
+    }
+
+    /** Spike: time 200 KB writes to the watch (SpeedTest). Not while navigating: one connection at a time. */
+    private fun speedTest() {
+        if (NavService.state.value.running) { statusText.text = "Stop navigation first."; return }
+        val device = devices.getOrNull(deviceSpinner.selectedItemPosition)
+            ?: run { statusText.text = "Pick your watch."; return }
+        saveSettings()
+        speedButton.isEnabled = false
+        val lines = mutableListOf<String>()
+        fun show(line: String) {
+            lines += line
+            android.util.Log.i("WatchNavSpeed", line)
+            runOnUiThread { statusText.text = lines.joinToString("\n") }
+        }
+        scope.launch {
+            val fts = FtsClient(this@MainActivity, device) { msg -> show(msg) }
+            try {
+                fts.connect()
+                val results = SpeedTest(fts) { msg -> show(msg) }.run()
+                show("--- results ---")
+                results.forEach { show(it.toString()) }
+            } catch (e: Exception) {
+                show("speed test failed: ${e.message}")
+            } finally {
+                fts.close()
+                speedButton.isEnabled = true
+            }
         }
     }
 
