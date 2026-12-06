@@ -7,6 +7,9 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/build")
 # App configuration
 set(APP_NAME "Navigate")
 set(APP_TYPE "Utility")
+# The service starts at boot and waits, GPS off, for a route from the phone,
+# which opens the app's screen (Software/Libs/Header/Residency.hpp).
+set(APP_AUTOSTART On)
 set(DEV_ID "relevantidea")
 set(APP_ID "47FBEF6AD57622D9")
 set(RESOURCES_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../../Resources")

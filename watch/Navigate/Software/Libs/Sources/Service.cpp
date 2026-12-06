@@ -44,6 +44,7 @@ Service::Service(SDK::Kernel& kernel)
     , mActive(&sRouteA)
     , mIncoming(&sRouteB)
     , mRejectedId(0)
+    , mGpsOn(false)
     , mGUIStarted(false)
     , mHasFix(false)
     , mLatE6(0)
@@ -62,7 +63,9 @@ void Service::run()
 {
     LOG_INFO("thread started\n");
 
-    mSensorGPS.connect();
+    // A route left in route.txt from before (a restart, or the app opened by
+    // hand) is loaded but never opens the screen by itself.
+    mResidency.start(Nav::peekRouteId(mKernel.fs, kRouteFile));
     checkRoute();
     writeStatusIfChanged(true);
 
@@ -70,34 +73,29 @@ void Service::run()
 
     while (true) {
         SDK::MessageBase* msg;
-        if (mKernel.comm.getMessage(msg, kRouteCheckMs)) {
+        if (mKernel.comm.getMessage(msg, mResidency.checkIntervalMs())) {
             switch (msg->getType()) {
                 case SDK::MessageType::COMMAND_APP_STOP:
                     LOG_INFO("Force exit from the application\n");
-                    mSensorGPS.disconnect();
+                    setGps(false);
                     // We must release message because this is the last event.
                     mKernel.comm.releaseMessage(msg);
                     return;
 
                 case SDK::MessageType::COMMAND_APP_NOTIF_GUI_RUN:
                     LOG_INFO("GUI is now running\n");
-                    mGUIStarted = true;
-                    sendView();
+                    onGuiRunning();
                     break;
 
                 case SDK::MessageType::COMMAND_APP_NOTIF_GUI_STOP:
                     // The kernel does not stop a service when its GUI closes.
-                    // Without its screen there is nothing to navigate for, and
-                    // keeping the GPS on would drain the battery.
-                    LOG_INFO("GUI has stopped, exiting service\n");
-                    mGUIStarted = false;
-                    mSensorGPS.disconnect();
-                    mKernel.comm.releaseMessage(msg);
-                    return;
+                    // Stay resident for the next route, with the GPS off.
+                    LOG_INFO("GUI has stopped, waiting for the next route\n");
+                    onGuiStopped();
+                    break;
 
                 case CustomMessage::GET_NAV_VIEW:
-                    mGUIStarted = true;
-                    sendView();
+                    onGuiRunning();
                     break;
 
                 case SDK::MessageType::EVENT_SENSOR_LAYER_DATA: {
@@ -113,7 +111,7 @@ void Service::run()
         }
 
         const uint32_t now = mKernel.sys.getTimeMs();
-        if (now - lastRouteCheckMs >= kRouteCheckMs) {
+        if (now - lastRouteCheckMs >= mResidency.checkIntervalMs()) {
             lastRouteCheckMs = now;
             checkRoute();
             writeStatusIfChanged(false);
@@ -142,6 +140,10 @@ void Service::checkRoute()
             vibrate(SDK::Message::RequestVibroPlay::Effect::DOUBLE_CLICK_100, 1);
             writeStatusIfChanged(true);
             sendView();
+            if (mResidency.routeLoaded(mActive->id, !mActive->isEmpty())) {
+                LOG_INFO("new route: opening the screen\n");
+                requestGui();
+            }
             break;
         case Nav::LoadResult::Incomplete:
         case Nav::LoadResult::NoFile:
@@ -150,6 +152,48 @@ void Service::checkRoute()
             LOG_WARNING("route %lu is invalid, ignoring it\n", static_cast<unsigned long>(id));
             mRejectedId = id;
             break;
+    }
+}
+
+void Service::onGuiRunning()
+{
+    mGUIStarted = true;
+    mResidency.setGuiRunning(true);
+    setGps(mResidency.gpsWanted());
+    sendView();
+}
+
+void Service::onGuiStopped()
+{
+    mGUIStarted = false;
+    mResidency.setGuiRunning(false);
+    setGps(mResidency.gpsWanted());
+    if (mHasFix) {   // no GPS from here: the phone sees "waiting for GPS", not a stale position
+        mHasFix = false;
+        mTracker.lostFix();
+    }
+    writeStatusIfChanged(false);
+}
+
+void Service::setGps(bool on)
+{
+    if (on == mGpsOn) return;
+    if (on) {
+        mSensorGPS.connect();
+    } else {
+        mSensorGPS.disconnect();
+    }
+    mGpsOn = on;
+}
+
+void Service::requestGui()
+{
+    // The watch loads the GUI and brings it on screen; COMMAND_APP_NOTIF_GUI_RUN
+    // follows once it is loaded (fire-and-forget: the default timeout is 0).
+    auto* msg = mKernel.comm.allocateMessage<SDK::Message::RequestAppRunGui>();
+    if (msg) {
+        mKernel.comm.sendMessage(msg);
+        mKernel.comm.releaseMessage(msg);
     }
 }
 

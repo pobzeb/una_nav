@@ -2,6 +2,7 @@
 #define __SERVICE_HPP__
 
 #include "Commands.hpp"
+#include "Residency.hpp"
 #include "Route.hpp"
 #include "RouteTracker.hpp"
 
@@ -14,6 +15,10 @@
  * folder; the service picks up each new route, follows it with the watch's
  * own GPS, buzzes before turns, and reports its state in status.txt so the
  * phone can reroute. File formats: docs/watch-files.md.
+ *
+ * It starts at boot (APP_AUTOSTART) and stays resident with the GPS off,
+ * looking at route.txt every few seconds; a new route from the phone opens the
+ * app's screen (see Residency). Closing the screen turns the GPS off again.
  */
 class Service
 {
@@ -27,10 +32,13 @@ public:
 private:
     static constexpr const char* kRouteFile         = "route.txt";
     static constexpr const char* kStatusFile        = "status.txt";
-    static constexpr uint32_t    kRouteCheckMs      = 2000;
     static constexpr uint32_t    kOffRouteReportMs  = 15000;
 
     void checkRoute();
+    void onGuiRunning();
+    void onGuiStopped();
+    void setGps(bool on);
+    void requestGui();
     void onSdlNewData(uint16_t handle, SDK::Sensor::DataBatch& data);
     void onAlert(Nav::Alert alert);
     void vibrate(SDK::Message::RequestVibroPlay::Effect effect, uint8_t repeats);
@@ -43,6 +51,8 @@ private:
     Nav::Route*             mActive;     ///< the route being followed
     Nav::Route*             mIncoming;   ///< scratch for reading a new one
     uint32_t                mRejectedId; ///< a route that failed to parse (don't retry it)
+    Nav::Residency          mResidency;
+    bool                    mGpsOn;
 
     bool     mGUIStarted;
     bool     mHasFix;
