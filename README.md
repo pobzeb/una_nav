@@ -136,13 +136,15 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
    - **Nearby devices** (Bluetooth), to talk to the watch;
    - **Location**, to plan from where you are and to search near you;
    - **Notifications**, for the navigation notification while the phone is in your pocket.
-3. Under **Watch**, pick your watch. Its name usually starts with "UNA".
-4. Under **Routing**, paste your OpenRouteService API key and choose:
-   - travel mode: Walk, Cycle or Drive;
-   - units: miles or kilometres.
-5. Two options, both on by default:
+3. Tap the **gear icon** for Settings:
+   - **Paired watch**: pick your watch. Its name usually starts with "UNA".
+   - **OpenRouteService API key**: paste your key. It stays hidden until you tap Show.
+   - **Distances**: miles or kilometres.
    - **Send map to watch**: the map under the route on the watch. It uses mobile data.
    - **Start Google Maps navigation too**: also opens Google Maps' turn-by-turn on the phone.
+
+   Both switches are on by default. Until a watch and a key are set, the main screen shows a
+   "Finish setting up" card.
 
 Watch Nav remembers these settings.
 
@@ -150,17 +152,19 @@ Watch Nav remembers these settings.
 
 1. On the watch, open **Navigate**. It waits for a route.
 2. On the phone, give Watch Nav a destination. Either:
-   - type a place or address and tap **Search**, then pick a result (nearest first, with
-     distances); or
+   - type a place or address in **Where to?** and press search on the keyboard, then pick a
+     result (nearest first, with distances); or
    - in **Google Maps**, open a place and tap **Share → Watch Nav**. If the shared link gives the
      exact location, navigation starts right away. If only a name comes through, Watch Nav lists
      the matches near you to pick from.
-3. Tap **Start navigation**. The route reaches the watch within a few seconds. The map follows
+3. Choose **Walk**, **Cycle** or **Drive** and tap **Start navigation**. The route reaches the watch within a few seconds. The map follows
    when it's ready, typically in under a minute; this depends on how busy the public map servers
    are.
 
-Keep the phone within Bluetooth range: in a pocket or bag is fine. Watch Nav runs as a
-foreground service with a notification, and **Stop** in the app ends the navigation.
+While navigating, the main screen shows the state, the destination and where the map is
+("Preparing the map", "Map on the watch"), with **Stop navigation**. **Show details** opens a
+log for troubleshooting. Keep the phone within Bluetooth range: in a pocket or bag is fine.
+Watch Nav runs as a foreground service with a notification.
 
 ### On the watch
 
