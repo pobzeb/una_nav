@@ -132,6 +132,7 @@ void MapScreen::onKey(uint8_t code)
 void MapScreen::setRoute(const Nav::Route* route)
 {
     mRoute = (route && !route->isEmpty()) ? route : nullptr;
+    mTiles->setRoute(mRoute);
     redraw();
 }
 
@@ -172,9 +173,15 @@ void MapScreen::redraw()
     if (mView.hasFix) {
         r.toLocal(mView.latE6, mView.lonE6, ux, uy);
     }
-    const Nav::MapView view = Nav::makeView(r, mZoom, mView.hasFix, ux, uy);
+    // The whole-route view takes the framing of the map's overview when it has one, so the
+    // line and the picture agree; otherwise (and close up) it is worked out from the route.
+    const bool wholeRoute = mZoom == Nav::kZoomWholeRoute;
+    Nav::MapView view;
+    if (!(wholeRoute && mTiles->overviewView(view))) {
+        view = Nav::makeView(r, mZoom, mView.hasFix, ux, uy);
+    }
     if (mVisible) {
-        mTiles->show(r, view, mZoom);
+        mTiles->show(view, wholeRoute);
     }
 
     const size_t n = Nav::projectRoute(r, view, sProjected, Nav::kMaxPoints);

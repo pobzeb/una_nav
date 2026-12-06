@@ -23,15 +23,30 @@ std::unique_ptr<Route> loadL()
     return r;
 }
 
-TileSet setAt(int32_t lat, int32_t lon, int32_t size = 256)
+void putU32(uint8_t* b, uint32_t v)
 {
-    TileSet s;
-    s.originLatE6 = lat;
-    s.originLonE6 = lon;
-    s.tileSize = size;
-    s.zoomMask = 0x3F;
-    return s;
+    for (int i = 0; i < 4; ++i) b[i] = static_cast<uint8_t>(v >> (8 * i));
 }
+
+/// routemap.bin header bytes.
+struct MapHeaderBytes {
+    uint8_t b[kRouteMapHeaderSize]{};
+    MapHeaderBytes(uint32_t id, int32_t lat, int32_t lon, uint16_t mpp, int32_t overviewLat, int32_t overviewLon,
+                   uint32_t overviewMm, uint32_t overviewOffset, uint32_t packOffset, uint32_t fileSize)
+    {
+        std::memcpy(b, "NVR1", 4);
+        putU32(b + 4, id);
+        putU32(b + 8, static_cast<uint32_t>(lat));
+        putU32(b + 12, static_cast<uint32_t>(lon));
+        b[16] = static_cast<uint8_t>(mpp); b[17] = static_cast<uint8_t>(mpp >> 8);
+        putU32(b + 20, static_cast<uint32_t>(overviewLat));
+        putU32(b + 24, static_cast<uint32_t>(overviewLon));
+        putU32(b + 28, overviewMm);
+        putU32(b + 32, overviewOffset);
+        putU32(b + 36, packOffset);
+        putU32(b + 40, fileSize);
+    }
+};
 
 /// Identity-like table: RGB565 value = colour index, so tests read colours back directly.
 struct IndexTable {
@@ -49,106 +64,92 @@ constexpr uint16_t kUntouched = 0xFFFF;
 
 } // namespace
 
-// --- set.txt -----------------------------------------------------------------
+// --- routemap.bin header ----------------------------------------------------
 
-TEST(MapTiles, ParsesTheSetFile)
+TEST(MapTiles, ParsesTheRouteMapHeader)
 {
-    TileSet s;
-    ASSERT_TRUE(parseTileSet("NAVTILES 1 256 45000000 -93000000\nS 1 2 4 8 16 32\n", s));
-    EXPECT_EQ(s.tileSize, 256);
-    EXPECT_EQ(s.originLatE6, 45000000);
-    EXPECT_EQ(s.originLonE6, -93000000);
-    for (int z = 0; z < kZoomSteps; ++z) EXPECT_TRUE(s.hasZoom(z)) << z;
-    EXPECT_FALSE(s.hasZoom(kZoomWholeRoute));
-    EXPECT_FALSE(s.hasZoom(-1));
+    const MapHeaderBytes m(7, 45000000, -93000000, 2, 45002000, -92998000, 12345, 44, 20044, 90000);
+    RouteMapHeader h;
+    ASSERT_TRUE(parseRouteMapHeader(m.b, h));
+    EXPECT_EQ(h.routeId, 7u);
+    EXPECT_EQ(h.originLatE6, 45000000);
+    EXPECT_EQ(h.originLonE6, -93000000);
+    EXPECT_EQ(h.metresPerPixel, 2);
+    EXPECT_EQ(h.overviewLatE6, 45002000);
+    EXPECT_EQ(h.overviewLonE6, -92998000);
+    EXPECT_FLOAT_EQ(h.overviewMetresPerPixel, 12.345f);
+    EXPECT_EQ(h.overviewOffset, 44u);
+    EXPECT_EQ(h.packOffset, 20044u);
+    EXPECT_EQ(h.fileSize, 90000u);
+    EXPECT_TRUE(h.hasOverview());
+    EXPECT_TRUE(h.hasTiles());
 }
 
-TEST(MapTiles, SetFileListsOnlySomeSteps)
+TEST(MapTiles, RouteMapPartsAreOptional)
 {
-    TileSet s;
-    ASSERT_TRUE(parseTileSet("NAVTILES 1 128 1 2\r\nX future line\r\nS 2 32 3\r\n", s));
-    EXPECT_FALSE(s.hasZoom(0));
-    EXPECT_TRUE(s.hasZoom(1));    // 2 m/px
-    EXPECT_FALSE(s.hasZoom(2));
-    EXPECT_TRUE(s.hasZoom(5));    // 32 m/px
+    const MapHeaderBytes m(7, 1, 2, 2, 0, 0, 0, 0, 0, 44);
+    RouteMapHeader h;
+    ASSERT_TRUE(parseRouteMapHeader(m.b, h));
+    EXPECT_FALSE(h.hasOverview());
+    EXPECT_FALSE(h.hasTiles());
 }
 
-TEST(MapTiles, RejectsBadSetFiles)
+TEST(MapTiles, RejectsBadRouteMapHeaders)
 {
-    TileSet s;
-    EXPECT_FALSE(parseTileSet("", s));
-    EXPECT_FALSE(parseTileSet("NAVTILES 2 256 0 0\n", s));          // version
-    EXPECT_FALSE(parseTileSet("NAVTILES 1 100 0 0\n", s));          // tile size
-    EXPECT_FALSE(parseTileSet("NAVTILES 1 1024 0 0\n", s));
-    EXPECT_FALSE(parseTileSet("NAVTILES 1 256 0\n", s));            // missing field
-    EXPECT_FALSE(parseTileSet("NAVTILES 1 256 91000000 0\n", s));   // latitude
-    EXPECT_FALSE(parseTileSet("NAVTILES 1 256 1x 0\n", s));
-    EXPECT_FALSE(parseTileSet("NAVTILESX 1 256 0 0\n", s));
+    RouteMapHeader h;
+    MapHeaderBytes magic(7, 1, 2, 2, 0, 0, 1000, 44, 100, 200);
+    magic.b[3] = '2';
+    EXPECT_FALSE(parseRouteMapHeader(magic.b, h));
+    EXPECT_FALSE(parseRouteMapHeader(MapHeaderBytes(0, 1, 2, 2, 0, 0, 1000, 44, 100, 200).b, h));   // no route id
+    EXPECT_FALSE(parseRouteMapHeader(MapHeaderBytes(7, 1, 2, 0, 0, 0, 1000, 44, 100, 200).b, h));   // no scale
+    EXPECT_FALSE(parseRouteMapHeader(MapHeaderBytes(7, 1, 2, 2, 0, 0, 0, 44, 100, 200).b, h));      // overview scale
+    EXPECT_FALSE(parseRouteMapHeader(MapHeaderBytes(7, 1, 2, 2, 0, 0, 1000, 20, 100, 200).b, h));   // inside the header
+    EXPECT_FALSE(parseRouteMapHeader(MapHeaderBytes(7, 1, 2, 2, 0, 0, 1000, 44, 200, 200).b, h));   // past the end
 }
 
-TEST(MapTiles, LoadsTheSetFromTheFileSystem)
+TEST(MapTiles, RouteMapBelongsToItsRoute)
 {
-    SDK::TestSupport::KernelFixture f;
-    TileSet s;
-    EXPECT_FALSE(loadTileSet(f.fileSystem, kTileSetFile, s));
-    f.fileSystem.seedFile(kTileSetFile, "NAVTILES 1 256 45000000 -93000000\nS 4\n");
-    ASSERT_TRUE(loadTileSet(f.fileSystem, kTileSetFile, s));
-    EXPECT_TRUE(s.hasZoom(2));
-    EXPECT_FALSE(s.hasZoom(1));
+    auto r = loadL();   // route id 7
+    RouteMapHeader h;
+    ASSERT_TRUE(parseRouteMapHeader(MapHeaderBytes(7, r->latE6[0], r->lonE6[0], 2, 0, 0, 0, 0, 0, 44).b, h));
+    EXPECT_TRUE(h.matches(*r));
+    ASSERT_TRUE(parseRouteMapHeader(MapHeaderBytes(8, r->latE6[0], r->lonE6[0], 2, 0, 0, 0, 0, 0, 44).b, h));
+    EXPECT_FALSE(h.matches(*r));   // another route
+    ASSERT_TRUE(parseRouteMapHeader(MapHeaderBytes(7, r->latE6[0] + 1, r->lonE6[0], 2, 0, 0, 0, 0, 0, 44).b, h));
+    EXPECT_FALSE(h.matches(*r));   // same id, another start
 }
 
 // --- Grid --------------------------------------------------------------------
 
-TEST(MapTiles, SameOriginMapsTheViewCentreDirectly)
+TEST(MapTiles, ViewCentreInMapPixels)
 {
-    auto r = loadL();
-    const TileSet s = setAt(TestRoutes::kLat0, TestRoutes::kLon0);
     MapView v;
     v.centreX = 100;    // 100 m east
     v.centreY = 250;    // 250 m north
     v.metresPerPixel = 2;
-    const MapPixel p = viewCentrePixel(s, *r, v);
+    MapPixel p = viewCentrePixel(v);
     EXPECT_EQ(p.x, 50);
     EXPECT_EQ(p.y, -125);   // north is up: negative map y
-}
-
-TEST(MapTiles, DifferentOriginShiftsByTheOriginsDistance)
-{
-    auto r = loadL();
-    // Set origin 1000 m south and 400 m west of the route's first point.
-    const TileSet s = setAt(TestRoutes::latAt(-1000), TestRoutes::lonAt(-400));
-    MapView v;
-    v.centreX = 0;
-    v.centreY = 0;
-    v.metresPerPixel = 4;
-    const MapPixel p = viewCentrePixel(s, *r, v);
-    EXPECT_NEAR(p.x, 100, 1);
-    EXPECT_NEAR(p.y, -250, 1);
-
-    v.centreX = 500;
-    v.centreY = 500;
-    const MapPixel q = viewCentrePixel(s, *r, v);
-    EXPECT_NEAR(q.x, 225, 1);
-    EXPECT_NEAR(q.y, -375, 1);
+    v.centreX = -3;
+    v.centreY = 3;
+    p = viewCentrePixel(v);
+    EXPECT_EQ(p.x, -2);     // rounds half away from zero, like MapView::toScreen
+    EXPECT_EQ(p.y, -2);
 }
 
 TEST(MapTiles, TheRouteLineAndTheTilesAgreeOnScreen)
 {
     // A route point drawn by MapView::toScreen falls on the screen pixel that
-    // shows the same place on the tiles, at every zoom step.
+    // shows the same map pixel on the tiles.
     auto r = loadL();
-    const TileSet s = setAt(TestRoutes::latAt(-3000), TestRoutes::lonAt(2000));
-    for (int z = 0; z < kZoomSteps; ++z) {
-        const MapView v = makeView(*r, z, true, 30, 260);
-        const MapPixel c = viewCentrePixel(s, *r, v);
-        const uint16_t i = 10;   // the corner, 500 m north of the first point
+    const MapView v = makeView(*r, 0, true, 30, 260);
+    const MapPixel c = viewCentrePixel(v);
+    for (uint16_t i : { 0, 5, 10, 15 }) {
         const ScreenPoint onScreen = v.toScreen(r->x[i], r->y[i]);
-        const float mpp = kZoomMetresPerPixel[z];
-        // The corner in the set's frame: 2000 m west and 3500 m north of its origin.
-        const int32_t mapX = static_cast<int32_t>(std::lround(-2000 / mpp));
-        const int32_t mapY = static_cast<int32_t>(std::lround(-3500 / mpp));
-        EXPECT_NEAR(onScreen.x, kScreenCentre + mapX - c.x, 1) << "zoom " << z;
-        EXPECT_NEAR(onScreen.y, kScreenCentre + mapY - c.y, 1) << "zoom " << z;
+        const int32_t mapX = static_cast<int32_t>(std::lround(r->x[i] / v.metresPerPixel));
+        const int32_t mapY = static_cast<int32_t>(std::lround(-r->y[i] / v.metresPerPixel));
+        EXPECT_NEAR(onScreen.x, kScreenCentre + mapX - c.x, 1) << "point " << i;
+        EXPECT_NEAR(onScreen.y, kScreenCentre + mapY - c.y, 1) << "point " << i;
     }
 }
 
@@ -194,17 +195,6 @@ TEST(MapTiles, SmallTilesNeedAtMostNine)
     EXPECT_EQ(visibleTiles({ 60, 60 }, kMinTileSize, t, kMaxVisibleTiles), 9u);
     EXPECT_EQ(visibleTiles({ 60, 60 }, kMinTileSize, t, 2), 2u);   // capped
     EXPECT_EQ(visibleTiles({ 0, 0 }, 0, t, kMaxVisibleTiles), 0u);
-}
-
-TEST(MapTiles, PackPaths)
-{
-    char path[kMaxTilePath];
-    ASSERT_TRUE(tilePackPath(path, sizeof(path), 0));
-    EXPECT_STREQ(path, "tiles/1.pack");
-    ASSERT_TRUE(tilePackPath(path, sizeof(path), 5));
-    EXPECT_STREQ(path, "tiles/32.pack");
-    EXPECT_FALSE(tilePackPath(path, sizeof(path), kZoomWholeRoute));
-    EXPECT_FALSE(tilePackPath(path, 8, 0));   // too short
 }
 
 namespace {

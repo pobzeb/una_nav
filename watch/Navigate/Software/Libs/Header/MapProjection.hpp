@@ -22,10 +22,11 @@ struct ScreenPoint {
     int32_t y;
 };
 
-/// Zoom steps, metres per pixel. Index 0 is the closest.
-constexpr float kZoomMetresPerPixel[] = { 1.0f, 2.0f, 4.0f, 8.0f, 16.0f, 32.0f };
+/// Zoom steps, metres per pixel. Index 0 is the closest. One close-up step: the phone sends
+/// map tiles for it (routemap.bin); the other view frames the whole route.
+constexpr float kZoomMetresPerPixel[] = { 2.0f };
 constexpr int   kZoomSteps = sizeof(kZoomMetresPerPixel) / sizeof(kZoomMetresPerPixel[0]);
-constexpr int   kDefaultZoom = 1;
+constexpr int   kDefaultZoom = 0;
 /// A zoom level past the farthest step: the whole route fills the screen.
 constexpr int   kZoomWholeRoute = kZoomSteps;
 

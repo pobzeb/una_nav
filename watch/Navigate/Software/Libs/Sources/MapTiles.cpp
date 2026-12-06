@@ -1,18 +1,15 @@
 /**
  * @file    MapTiles.cpp
- * @brief   Offline map tiles: grid, set file and tile decoding.
+ * @brief   The route's map: routemap.bin header, close-up grid, pack and tile decoding.
  */
 #include "MapTiles.hpp"
 
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace Nav {
 
 namespace {
 
-constexpr size_t   kMaxSetFile    = 256;
 constexpr uint8_t  kCodeMask      = 0xC0;
 constexpr uint8_t  kCodeLiteral   = 0x00;
 constexpr uint8_t  kCodeShortRun  = 0x40;
@@ -21,7 +18,9 @@ constexpr uint8_t  kValueMask     = 0x3F;
 constexpr uint32_t kLongRunUnit   = 64;
 constexpr uint8_t  kTileMagic[4]  = { 'N', 'V', 'T', '1' };
 constexpr uint8_t  kPackMagic[4]  = { 'N', 'V', 'P', '1' };
-constexpr uint8_t  kChannelLevel  = 85;   ///< 8-bit step between the 4 levels of a 2-bit channel
+constexpr uint8_t  kMapMagic[4]   = { 'N', 'V', 'R', '1' };
+constexpr uint8_t  kChannelLevel  = 85;    ///< 8-bit step between the 4 levels of a 2-bit channel
+constexpr float    kMmPerMetre    = 1000.0f;
 
 int32_t roundToInt(float v) { return static_cast<int32_t>(v >= 0 ? v + 0.5f : v - 0.5f); }
 
@@ -32,99 +31,48 @@ int32_t floorDiv(int32_t a, int32_t b)
     return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q;
 }
 
-/// Next space-separated integer on the line; false if there is none.
-bool nextInt(const char*& p, long& out)
-{
-    while (*p == ' ') ++p;
-    if (*p == '\0' || *p == '\n' || *p == '\r') return false;
-    char* end = nullptr;
-    out = std::strtol(p, &end, 10);
-    if (end == p || (*end != ' ' && *end != '\0' && *end != '\n' && *end != '\r')) return false;
-    p = end;
-    return true;
-}
-
-/// Advance @p p past the current line; false at the end of the text.
-bool nextLine(const char*& p)
-{
-    while (*p && *p != '\n') ++p;
-    if (*p == '\0') return false;
-    ++p;
-    return true;
-}
-
-bool startsWith(const char* p, const char* word)
-{
-    const size_t n = std::strlen(word);
-    return std::strncmp(p, word, n) == 0 && (p[n] == ' ' || p[n] == '\0' || p[n] == '\n' || p[n] == '\r');
-}
+uint16_t readU16(const uint8_t* b) { return static_cast<uint16_t>(b[0] | (b[1] << 8)); }
 
 } // namespace
 
-// --- Tile set ----------------------------------------------------------------
+// --- routemap.bin ------------------------------------------------------------
 
-bool parseTileSet(const char* text, TileSet& out)
+bool RouteMapHeader::matches(const Route& route) const
 {
-    // NAVTILES <version> <tileSize> <originLat> <originLon>
-    // S <metresPerPixel> ...
-    out = TileSet{};
-    const char* p = text;
-    if (!startsWith(p, "NAVTILES")) return false;
-    p += std::strlen("NAVTILES");
-    long version = 0, size = 0, lat = 0, lon = 0;
-    if (!nextInt(p, version) || !nextInt(p, size) || !nextInt(p, lat) || !nextInt(p, lon)) return false;
-    if (version != static_cast<long>(kTileSetVersion)) return false;
-    if (size < kMinTileSize || size > kMaxTileSize) return false;
-    if (lat < -90000000L || lat > 90000000L || lon < -180000000L || lon > 180000000L) return false;
-    out.tileSize    = static_cast<int32_t>(size);
-    out.originLatE6 = static_cast<int32_t>(lat);
-    out.originLonE6 = static_cast<int32_t>(lon);
-
-    while (nextLine(p)) {
-        if (!startsWith(p, "S")) continue;   // unknown lines are for later versions
-        ++p;
-        long mpp = 0;
-        while (nextInt(p, mpp)) {
-            for (int z = 0; z < kZoomSteps; ++z) {
-                if (static_cast<long>(kZoomMetresPerPixel[z]) == mpp) out.zoomMask |= 1u << z;
-            }
-        }
-    }
-    return true;
+    return route.pointCount > 0 && routeId == route.id && originLatE6 == route.latE6[0] &&
+           originLonE6 == route.lonE6[0];
 }
 
-bool loadTileSet(SDK::Interface::IFileSystem& fs, const char* path, TileSet& out)
+bool parseRouteMapHeader(const uint8_t (&b)[kRouteMapHeaderSize], RouteMapHeader& out)
 {
-    out = TileSet{};
-    auto file = fs.file(path);
-    if (!file || !file->open()) return false;
-    char text[kMaxSetFile + 1];
-    size_t len = 0;
-    bool ok = true;
-    while (len < kMaxSetFile) {
-        size_t got = 0;
-        if (!file->read(text + len, kMaxSetFile - len, got)) { ok = false; break; }
-        if (got == 0) break;
-        len += got;
-    }
-    file->close();
-    text[len] = '\0';
-    return ok && parseTileSet(text, out);
+    // "NVR1", routeId, originLat, originLon, metresPerPixel (u16), reserved (u16), overviewLat,
+    // overviewLon, overview mm per pixel, overviewOffset, packOffset, fileSize.
+    out = RouteMapHeader{};
+    if (std::memcmp(b, kMapMagic, sizeof(kMapMagic)) != 0) return false;
+    RouteMapHeader h;
+    h.routeId        = readU32(b + 4);
+    h.originLatE6    = static_cast<int32_t>(readU32(b + 8));
+    h.originLonE6    = static_cast<int32_t>(readU32(b + 12));
+    h.metresPerPixel = readU16(b + 16);
+    h.overviewLatE6  = static_cast<int32_t>(readU32(b + 20));
+    h.overviewLonE6  = static_cast<int32_t>(readU32(b + 24));
+    h.overviewMetresPerPixel = static_cast<float>(readU32(b + 28)) / kMmPerMetre;
+    h.overviewOffset = readU32(b + 32);
+    h.packOffset     = readU32(b + 36);
+    h.fileSize       = readU32(b + 40);
+    const bool offsetsOk = (h.overviewOffset == 0 || (h.overviewOffset >= kRouteMapHeaderSize && h.overviewOffset < h.fileSize)) &&
+                           (h.packOffset == 0 || (h.packOffset >= kRouteMapHeaderSize && h.packOffset < h.fileSize));
+    if (h.routeId == 0 || h.metresPerPixel <= 0 || !offsetsOk) return false;
+    if (h.hasOverview() && h.overviewMetresPerPixel <= 0) return false;
+    out = h;
+    return true;
 }
 
 // --- Grid --------------------------------------------------------------------
 
-MapPixel viewCentrePixel(const TileSet& set, const Route& route, const MapView& view)
+MapPixel viewCentrePixel(const MapView& view)
 {
-    const float setMetresPerE6Lon = metresPerE6Lon(set.originLatE6);
-    const float routeMetresPerE6Lon = route.localMetresPerE6Lon() > 0 ? route.localMetresPerE6Lon() : setMetresPerE6Lon;
-
-    // Both frames are flat around their own origins: shift by the origins'
-    // difference (integers first, for precision) and rescale east.
-    const float east = static_cast<float>(route.lonE6[0] - set.originLonE6) * setMetresPerE6Lon +
-                       view.centreX * (setMetresPerE6Lon / routeMetresPerE6Lon);
-    const float north = static_cast<float>(route.latE6[0] - set.originLatE6) * kMetresPerE6Lat + view.centreY;
-    return { roundToInt(east / view.metresPerPixel), roundToInt(-north / view.metresPerPixel) };
+    return { roundToInt(view.centreX / view.metresPerPixel), roundToInt(-view.centreY / view.metresPerPixel) };
 }
 
 size_t visibleTiles(MapPixel centre, int32_t tileSize, TilePlacement* out, size_t cap)
@@ -143,13 +91,6 @@ size_t visibleTiles(MapPixel centre, int32_t tileSize, TilePlacement* out, size_
         }
     }
     return n;
-}
-
-bool tilePackPath(char* out, size_t cap, int zoom)
-{
-    if (zoom < 0 || zoom >= kZoomSteps) return false;
-    const int written = snprintf(out, cap, "tiles/%d.pack", static_cast<int>(kZoomMetresPerPixel[zoom]));
-    return written > 0 && static_cast<size_t>(written) < cap;
 }
 
 uint32_t readU32(const uint8_t* b)

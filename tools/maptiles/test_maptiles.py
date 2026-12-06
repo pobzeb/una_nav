@@ -1,5 +1,6 @@
 """Tests for maptiles.py: run with  python -m unittest discover tools/maptiles"""
 
+import math
 import os
 import sys
 import unittest
@@ -73,18 +74,62 @@ class GridTest(unittest.TestCase):
         self.assertAlmostEqual(y, 1000 * mt.METRES_PER_E6_LAT, places=6)
         self.assertAlmostEqual(x, 1000 * mt.METRES_PER_E6_LAT * 0.7071068, places=3)
 
-    def test_tile_range_uses_floor_division(self):
-        # Map x from -300 to 300 px, y (south) from -100 to 50 px at 2 m/px.
-        cols, rows = mt.tile_range((-600, -100), (600, 200), 2)
-        self.assertEqual(list(cols), [-2, -1, 0, 1])
-        self.assertEqual(list(rows), [-1, 0])
+    def test_frame_round_trip(self):
+        f = mt.Frame(45000000, -93000000)
+        x, y = f.from_e6(45004497, -92993640)
+        self.assertEqual(f.to_e6(x, y), (45004497, -92993640))
 
-    def test_paths_and_set_file(self):
-        self.assertEqual(mt.pack_name(32), "32.pack")
-        text = mt.set_file_text(mt.Frame(43737500, 7422500), [1, 2, 4])
-        self.assertEqual(text, "NAVTILES 1 256 43737500 7422500\nS 1 2 4\n")
-        frame, size, steps = mt.parse_set_file(text)
-        self.assertEqual((frame.origin_lat_e6, size, steps), (43737500, 256, [1, 2, 4]))
+
+class RouteMapTest(unittest.TestCase):
+    def test_header_matches_the_watch_test(self):
+        # Same bytes as MapTiles.ParsesTheRouteMapHeader in the watch's unit tests.
+        b = mt.MAP_HEADER.pack(b"NVR1", 7, 45000000, -93000000, 2, 0, 45002000, -92998000, 12345, 44, 20044, 90000)
+        self.assertEqual(len(b), 44)
+        self.assertEqual(b[16:20], bytes([2, 0, 0, 0]))
+        self.assertEqual(b[28:32], (12345).to_bytes(4, "little"))
+
+    def test_file_round_trip(self):
+        frame = mt.Frame(45000000, -93000000)
+        overview = mt.encode_tile(bytes([5]) * (240 * 240), 240, 240)
+        pack = mt.encode_pack({(0, 0): mt.encode_tile(bytes([7]) * (128 * 128), 128, 128)}, range(0, 1), range(0, 1), 128)
+        data = mt.encode_route_map(42, frame, 2, (45001000, -92999000, 3683, overview), pack)
+        m = mt.parse_route_map(data)
+        self.assertEqual((m["route_id"], m["mpp"], m["overview_e6"]), (42, 2, (45001000, -92999000)))
+        self.assertAlmostEqual(m["overview_mpp"], 3.683)
+        self.assertEqual(mt.decode_tile(m["overview"])[2][0], 5)
+        self.assertEqual(mt.decode_tile(mt.pack_tile(m["pack"], 0, 0))[2][0], 7)
+        offsets = mt.MAP_HEADER.unpack_from(data)
+        self.assertEqual(offsets[9], 44)                       # overview right after the header
+        self.assertEqual(offsets[10], 44 + len(overview))      # then the pack
+        self.assertEqual(offsets[11], len(data))
+        with self.assertRaises(ValueError):
+            mt.parse_route_map(data[:-1])                       # still arriving
+
+    def test_parts_are_optional(self):
+        data = mt.encode_route_map(42, mt.Frame(1, 2), 2, None, None)
+        self.assertEqual(len(data), 44)
+        self.assertIsNone(mt.parse_route_map(data)["pack"])
+
+    def test_read_route(self):
+        text = "NAVROUTE 1 9 walk metric 100 2 1\nP 45000000 -93000000\nP 45000900 -93000000\nS 10 1 Arrive\nEND 9\n"
+        self.assertEqual(mt.read_route(text), (9, [(45000000, -93000000), (45000900, -93000000)]))
+
+    def test_whole_route_view_matches_the_watch(self):
+        # The L route of the watch's tests: 500 m north, then 500 m east.
+        cx, cy, mpp = mt.whole_route_view([(0, 0), (0, 500), (500, 500)])
+        self.assertEqual((cx, cy), (250, 250))
+        self.assertAlmostEqual(mpp, math.hypot(500, 500) / 192)
+        self.assertEqual(mt.whole_route_view([(0, 0), (10, 0)])[2], 0.5)   # never closer than 0.5 m/px
+
+    def test_corridor_follows_the_route(self):
+        # 1 km straight east at 2 m/px: map x 0..500 px on row 0. 128 px tiles, 180 px reach.
+        tiles = mt.corridor_tiles([(0, 0), (1000, 0)], 2)
+        cols = sorted({c for c, _ in tiles})
+        rows = sorted({r for _, r in tiles})
+        self.assertEqual(cols, list(range(-2, 6)))   # -180..680 px
+        self.assertEqual(rows, [-2, -1, 0, 1])       # -180..180 px
+        self.assertNotIn((-2, -2), tiles)            # corner farther than 180 px from the start
+        self.assertIn((0, -2), tiles)
 
 
 class RenderTest(unittest.TestCase):
@@ -92,7 +137,7 @@ class RenderTest(unittest.TestCase):
         style = mt.LINE_STYLES[("highway", "primary")]
         # A west-east road 100 m north of the origin, at 1 m/px: map y = -100, i.e. tile row -1, pixel row 156.
         f = mt.Feature(style.order, "line", style, (-50, 99, 50, 101), [[(-50, 100), (50, 100)]])
-        pixels = mt.render_tile([f], [0], 1, 0, -1)
+        pixels = mt.render_tile([f], [0], 1, 0, -1, 256)
         row = 256 - 100
         self.assertEqual(pixels[row * 256 + 10], style.colour)
         self.assertEqual(pixels[(row - 20) * 256 + 10], mt.BLACK)
@@ -103,15 +148,15 @@ class RenderTest(unittest.TestCase):
         outer = [(0, 0), (200, 0), (200, -200), (0, -200)]
         hole = [(50, -50), (150, -50), (150, -150), (50, -150)]
         f = mt.Feature(style.order, "area", style, (0, -200, 200, 0), [outer], [hole])
-        pixels = mt.render_tile([f], [0], 1, 0, 0)
+        pixels = mt.render_tile([f], [0], 1, 0, 0, 256)
         self.assertEqual(pixels[20 * 256 + 20], style.colour)
         self.assertEqual(pixels[100 * 256 + 100], mt.BLACK)
 
     def test_coarse_steps_hide_small_features(self):
         style = mt.AREA_STYLES[("building", "*")]
         f = mt.Feature(style.order, "area", style, (0, -50, 50, 0), [[(0, 0), (50, 0), (50, -50), (0, -50)]])
-        self.assertTrue(any(mt.render_tile([f], [0], 1, 0, 0)))
-        self.assertFalse(any(mt.render_tile([f], [0], 4, 0, 0)))
+        self.assertTrue(any(mt.render_tile([f], [0], 1, 0, 0, 256)))
+        self.assertFalse(any(mt.render_tile([f], [0], 4, 0, 0, 256)))
 
 
 if __name__ == "__main__":

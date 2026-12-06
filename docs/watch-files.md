@@ -1,11 +1,11 @@
 # Phone ↔ watch files
 
-The phone app and the watch app talk only through two small text files in the
+The phone app and the watch app talk only through files in the
 watch app's folder (`/Apps/Navigate/` on the watch). The phone reads and writes
 them over the BLE File Transfer Service; the watch app reads and writes them
 with its own file system.
 
-All files are ASCII, one record per line, `\n` line endings, fields separated
+The text files are ASCII, one record per line, `\n` line endings, fields separated
 by single spaces. Coordinates are integer **microdegrees** (degrees × 10⁶,
 rounded). Only the last field of a line may contain spaces.
 
@@ -57,55 +57,55 @@ NAVSTATUS 1 <routeId> <state> <step> <lat> <lon>
 When `state` is `off` and `routeId` matches the route it sent, the phone fetches
 a new route from `lat lon` to the destination and writes it.
 
-## Map tiles — computer → watch over USB
+## `routemap.bin` — phone → watch
 
-The map screen draws an offline map under the route from tiles in
-`/Apps/Navigate/tiles/`. `tools/maptiles/maptiles.py` renders them from an
-OpenStreetMap extract and copies them over the watch's USB drive. They are not
-sent over BLE. The watch reads `set.txt` when the app starts.
+The map under the route. The phone writes it after each `route.txt`, once
+it has drawn the map from OpenStreetMap data along the route. It is a single
+binary file, written in place, never renamed or deleted. The watch only
+reads it. A map whose header does not match the current route, or that is
+shorter than its header's `fileSize` (still arriving), is not drawn. The
+watch checks again every few seconds.
 
-```text
-tiles/set.txt
-tiles/<metresPerPixel>.pack          one per zoom step: 1.pack, 2.pack … 32.pack
-```
+All values are little-endian.
 
-Each zoom step is a single pack file rather than a file per tile. A copy of
-about 6,000 tile files damaged the watch's exFAT volume as macOS writes it
-over USB.
+| Bytes | Field | Meaning |
+|---|---|---|
+| 0–3 | `NVR1` | |
+| 4–7 | `routeId` (uint32) | The route this map is for. |
+| 8–11, 12–15 | `originLat`, `originLon` (int32) | The route's first point, as in `route.txt`. It is the origin of the close-up grid. |
+| 16–17 | `metresPerPixel` (uint16) | The close-up scale (2). |
+| 18–19 | reserved | 0. |
+| 20–23, 24–27 | `overviewLat`, `overviewLon` (int32) | Centre of the overview, in microdegrees. |
+| 28–31 | `overviewMmPerPixel` (uint32) | The overview's scale, in millimetres per pixel. |
+| 32–35 | `overviewOffset` (uint32) | Where the overview record starts, 0 if there is none. |
+| 36–39 | `packOffset` (uint32) | Where the close-up pack starts, 0 if there is none. |
+| 40–43 | `fileSize` (uint32) | Size of the whole file. |
 
-`set.txt`:
-
-```text
-NAVTILES 1 <tileSize> <originLat> <originLon>
-S <metresPerPixel> ...
-```
-
-| Field | Meaning |
-|---|---|
-| `1` | Format version. The watch ignores other versions. |
-| `tileSize` | Tile width and height in pixels, 128 to 512 (the tool writes 256). |
-| `originLat`, `originLon` | Origin of the set's flat frame, in microdegrees. |
-| `S` | The zoom steps the set has, out of the watch's 1, 2, 4, 8, 16 and 32 m/px. |
-
-The tiles use the same flat local frame as the route: x metres east is
-`(lon − originLon) × 0.111195 × cos(originLat)`, y metres north is
-`(lat − originLat) × 0.111195`, with coordinates in microdegrees. At a step of
-`m` metres per pixel, map pixel `(px, py)` is centred on `(px × m, −py × m)`.
-Tile `(col, row)` holds map pixels `col × tileSize` up to, but not including,
+**Close-up.** The tiles use the route's own flat frame: x metres east is
+`(lon − originLon) × 0.111195 × cos(originLat)` and y metres north is
+`(lat − originLat) × 0.111195`, with coordinates in microdegrees, the same as
+the watch's `Route::toLocal`. Map pixel `(px, py)` is centred on
+`(px × m, −py × m)` metres, where `m` is `metresPerPixel`. Tile `(col, row)`
+holds map pixels `col × tileSize` up to, but not including,
 `(col + 1) × tileSize`, and the same for rows. Columns and rows may be
-negative. A missing tile is drawn black.
+negative. The phone sends only the 128 px tiles within 180 px of the route.
+The watch draws any other tile black.
 
-A `.pack` file is little-endian throughout:
+**Overview.** A 240 × 240 tile record of the whole route. Its centre pixel
+(120, 120) is the overview's centre. The watch frames its whole-route view
+with that centre and scale, so the line and the picture always agree.
+
+**Pack.** The close-up tiles:
 
 | Bytes | Meaning |
 |---|---|
 | 0–3 | `NVP1` |
-| 4–5 | Tile size in pixels (must match `set.txt`). |
+| 4–5 | Tile size in pixels. |
 | 6–7 | Reserved, 0. |
 | 8–11, 12–15 | `col0`, `row0` (int32): the grid's first column and row. |
 | 16–17, 18–19 | `cols`, `rows` (uint16): the grid's size. |
-| 20… | Index: a uint32 per grid cell, in row order. It holds the tile's offset from the start of the file, or 0 for no tile (the tile is drawn black). |
-| then | The tiles, each a tile record as below. |
+| 20… | Index: a uint32 per grid cell, in row order. It holds the tile's offset from the start of the pack, or 0 for no tile. |
+| then | The tiles, each a tile record. |
 
 A tile record is an 8-byte header followed by run-length coded pixels in row
 order. The header is `NVT1`, then width and height as little-endian uint16.

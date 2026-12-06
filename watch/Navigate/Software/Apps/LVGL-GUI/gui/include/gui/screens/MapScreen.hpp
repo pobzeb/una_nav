@@ -3,8 +3,8 @@
  * @file    MapScreen.hpp
  * @brief   The map: the whole route as a line, the user's position, the next
  *          maneuver and the destination, north up, following the user, over
- *          the offline map tiles when there are some (MapTileLayer).
- *          L1/L2 zoom in/out (the farthest step frames the whole route),
+ *          the map the phone sends with the route (MapTileLayer).
+ *          L1 shows the close-up around the user, L2 the whole route,
  *          R1 switches to the turn screen, R2 exits.
  ******************************************************************************
  */

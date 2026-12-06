@@ -68,8 +68,8 @@ set(GUI_INCLUDE_DIRS
 set(GUI_COMPILE_DEFINITIONS
     ${UNA_SDK_DEFINES_GUI_LVGL}
 )
-# -DNAV_TILE_STATS=ON: the map writes tiles/stats.txt (rebuild times), for measuring on the watch.
-option(NAV_TILE_STATS "Write map tile timing to tiles/stats.txt" OFF)
+# -DNAV_TILE_STATS=ON: the map writes mapstats.txt (rebuild times), for measuring on the watch.
+option(NAV_TILE_STATS "Write map timing to mapstats.txt" OFF)
 if(NAV_TILE_STATS)
     list(APPEND GUI_COMPILE_DEFINITIONS NAV_TILE_STATS)
 endif()

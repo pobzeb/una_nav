@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Offline map tiles for the Navigate watch app.
+"""The map the phone sends to the Navigate watch app with each route (routemap.bin).
 
-Renders OpenStreetMap data (a Geofabrik .osm.pbf extract) into the watch's
-tile format for a bounding box (one pack file per zoom step), previews them,
-and copies them to the watch over USB. Formats: docs/watch-files.md ("Map tiles").
+The phone app builds this file itself, from OpenStreetMap data it fetches for
+each route. This tool is the reference implementation: it builds the same file
+from a Geofabrik .osm.pbf extract and a route.txt, for the simulator and to
+check the phone's output against, and previews a routemap.bin as PNGs.
+Formats: docs/watch-files.md ("routemap.bin").
 
-    maptiles.py build   --pbf monaco-latest.osm.pbf --bbox 7.40 43.72 7.44 43.75 --out build/tiles-set
-    maptiles.py preview --set build/tiles-set --zoom 2 --png preview.png
-    maptiles.py install --set build/tiles-set --watch "/Volumes/UNA WATCH"
+    maptiles.py route   --pbf minnesota-latest.osm.pbf --route route.txt --out routemap.bin
+    maptiles.py preview --map routemap.bin --png preview.png
 
 Needs Pillow and pyosmium (pip install pillow osmium). Map data (c) OpenStreetMap
 contributors, ODbL.
@@ -17,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import math
-import os
 import shutil
 import struct
 import subprocess
@@ -28,18 +28,26 @@ from pathlib import Path
 
 # --- Shared with the watch (Libs/Header/MapTiles.hpp, Route.hpp, MapProjection.hpp) ---
 
-TILE_SET_VERSION = 1
-TILE_SIZE = 256
 TILE_MAGIC = b"NVT1"
 PACK_MAGIC = b"NVP1"
+MAP_MAGIC = b"NVR1"
 PACK_HEADER = struct.Struct("<4sHHiiHH")   # magic, tile size, reserved, col0, row0, cols, rows
-PACK_ENTRY = struct.Struct("<I")           # offset of a tile from the file start, 0 if none
-ZOOM_METRES_PER_PIXEL = (1, 2, 4, 8, 16, 32)
+PACK_ENTRY = struct.Struct("<I")           # offset of a tile from the pack's start, 0 if none
+# magic, routeId, origin lat, origin lon, close-up m/px, reserved, overview lat, overview lon,
+# overview mm/px, overview offset, pack offset, file size
+MAP_HEADER = struct.Struct("<4sIiiHHiiIIII")
 METRES_PER_E6_LAT = 0.111195
-SET_FILE = "set.txt"
-TILE_DIR = "tiles"                     # under the watch app's folder
-WATCH_APP_DIR = Path("Apps") / "Navigate"
+CLOSE_UP_MPP = 2                 # kZoomMetresPerPixel[0]
+SCREEN_SIZE = 240                # kScreenSize: also the overview's size
+SCREEN_CENTRE = SCREEN_SIZE // 2
+WHOLE_ROUTE_RADIUS_PX = 96.0     # MapProjection.cpp: the framed route fits in this circle
+MIN_METRES_PER_PIXEL = 0.5
 GEOFABRIK_URL = "https://download.geofabrik.de/{region}-latest.osm.pbf"
+
+# Chosen here (and in the phone app), read by the watch from the file.
+ROUTE_TILE_SIZE = 128
+CORRIDOR_REACH_PX = 180          # tiles within this of the route: the screen's half-width plus a margin
+CORRIDOR_STEP_PX = 16            # the route is sampled this often when choosing tiles
 
 # Run-length codes (see TileDecoder in MapTiles.hpp).
 CODE_SHORT_RUN = 0x40
@@ -58,11 +66,11 @@ def colour(r: int, g: int, b: int) -> int:
     return (b << 4) | (g << 2) | r
 
 
-# --- Tile grid ----------------------------------------------------------------
+# --- Route and frame ------------------------------------------------------------
 
 @dataclass(frozen=True)
 class Frame:
-    """The tile set's flat local frame: metres east/north of the origin."""
+    """The route's flat local frame: metres east/north of its first point (Route::toLocal)."""
     origin_lat_e6: int
     origin_lon_e6: int
 
@@ -72,20 +80,57 @@ class Frame:
                 (lat_e6 - self.origin_lat_e6) * METRES_PER_E6_LAT)
 
 
-def tile_range(min_xy: tuple[float, float], max_xy: tuple[float, float], mpp: float,
-               size: int = TILE_SIZE) -> tuple[range, range]:
-    """Columns and rows of the tiles covering a box given in frame metres.
+    def from_e6(self, lat_e6: int, lon_e6: int) -> tuple[float, float]:
+        return ((lon_e6 - self.origin_lon_e6) * metres_per_e6_lon(self.origin_lat_e6),
+                (lat_e6 - self.origin_lat_e6) * METRES_PER_E6_LAT)
 
-    Map pixel (px, py) is centred on (px * mpp east, -py * mpp north) and tile
-    (col, row) holds map pixels [col * size, (col + 1) * size) on x, likewise y.
-    """
-    px0, px1 = round(min_xy[0] / mpp), round(max_xy[0] / mpp)
-    py0, py1 = round(-max_xy[1] / mpp), round(-min_xy[1] / mpp)
-    return range(px0 // size, px1 // size + 1), range(py0 // size, py1 // size + 1)
+    def to_e6(self, x: float, y: float) -> tuple[int, int]:
+        return (self.origin_lat_e6 + round(y / METRES_PER_E6_LAT),
+                self.origin_lon_e6 + round(x / metres_per_e6_lon(self.origin_lat_e6)))
 
 
-def pack_name(mpp: int) -> str:
-    return f"{mpp}.pack"
+def read_route(text: str) -> tuple[int, list[tuple[int, int]]]:
+    """Route id and points (microdegrees) of a route.txt."""
+    route_id, points = 0, []
+    for line in text.splitlines():
+        f = line.split()
+        if f and f[0] == "NAVROUTE":
+            route_id = int(f[2])
+        elif f and f[0] == "P":
+            points.append((int(f[1]), int(f[2])))
+    if route_id == 0 or len(points) < 2:
+        raise ValueError("not a route")
+    return route_id, points
+
+
+def whole_route_view(points_m: list[tuple[float, float]]) -> tuple[float, float, float]:
+    """Centre (metres) and metres per pixel framing the whole route, as the watch's makeView does."""
+    xs = [p[0] for p in points_m]
+    ys = [p[1] for p in points_m]
+    cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+    diagonal = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
+    return cx, cy, max(diagonal / (2 * WHOLE_ROUTE_RADIUS_PX), MIN_METRES_PER_PIXEL)
+
+
+def corridor_tiles(points_m: list[tuple[float, float]], mpp: float, size: int = ROUTE_TILE_SIZE,
+                   reach_px: float = CORRIDOR_REACH_PX, step_px: float = CORRIDOR_STEP_PX) -> set[tuple[int, int]]:
+    """Tiles with any part within reach_px of the route line (sampled every step_px)."""
+    samples = []
+    for (x0, y0), (x1, y1) in zip(points_m, points_m[1:]):
+        px0, py0, px1, py1 = x0 / mpp, -y0 / mpp, x1 / mpp, -y1 / mpp
+        n = max(1, math.ceil(math.hypot(px1 - px0, py1 - py0) / step_px))
+        samples.extend((px0 + (px1 - px0) * i / n, py0 + (py1 - py0) * i / n) for i in range(n))
+    samples.append((points_m[-1][0] / mpp, -points_m[-1][1] / mpp))
+    tiles = set()
+    for px, py in samples:
+        for col in range(math.floor((px - reach_px) / size), math.floor((px + reach_px) / size) + 1):
+            for row in range(math.floor((py - reach_px) / size), math.floor((py + reach_px) / size) + 1):
+                # Distance from the sample to the tile's square.
+                dx = max(col * size - px, 0, px - (col + 1) * size)
+                dy = max(row * size - py, 0, py - (row + 1) * size)
+                if dx * dx + dy * dy <= reach_px * reach_px:
+                    tiles.add((col, row))
+    return tiles
 
 
 # --- Tile file ----------------------------------------------------------------
@@ -138,8 +183,7 @@ def decode_tile(data: bytes) -> tuple[int, int, bytes]:
     return width, height, bytes(out)
 
 
-def encode_pack(tiles: dict[tuple[int, int], bytes], cols: range, rows: range,
-                size: int = TILE_SIZE) -> bytes:
+def encode_pack(tiles: dict[tuple[int, int], bytes], cols: range, rows: range, size: int) -> bytes:
     """One zoom step's pack: header, index (row order, 0 = no tile), then the tile records."""
     if len(cols) > 0xFFFF or len(rows) > 0xFFFF:
         raise ValueError("grid too large for a pack")
@@ -178,22 +222,32 @@ def tile_colour_to_rgb(c: int) -> tuple[int, int, int]:
     return ((c & 3) * 85, ((c >> 2) & 3) * 85, ((c >> 4) & 3) * 85)
 
 
-def set_file_text(frame: Frame, steps: list[int], size: int = TILE_SIZE) -> str:
-    return (f"NAVTILES {TILE_SET_VERSION} {size} {frame.origin_lat_e6} {frame.origin_lon_e6}\n"
-            f"S {' '.join(str(s) for s in steps)}\n")
+def encode_route_map(route_id: int, frame: Frame, mpp: int,
+                     overview: tuple[int, int, int, bytes] | None, pack: bytes | None) -> bytes:
+    """routemap.bin: header, then the overview record (centre lat, lon, mm per pixel, record), then the pack."""
+    body = bytearray()
+    overview_offset = pack_offset = 0
+    ov_lat = ov_lon = ov_mm = 0
+    if overview is not None:
+        ov_lat, ov_lon, ov_mm, record = overview
+        overview_offset = MAP_HEADER.size + len(body)
+        body += record
+    if pack is not None:
+        pack_offset = MAP_HEADER.size + len(body)
+        body += pack
+    size = MAP_HEADER.size + len(body)
+    header = MAP_HEADER.pack(MAP_MAGIC, route_id, frame.origin_lat_e6, frame.origin_lon_e6, mpp, 0,
+                             ov_lat, ov_lon, ov_mm, overview_offset, pack_offset, size)
+    return header + bytes(body)
 
 
-def parse_set_file(text: str) -> tuple[Frame, int, list[int]]:
-    lines = text.splitlines()
-    head = lines[0].split()
-    if head[0] != "NAVTILES" or int(head[1]) != TILE_SET_VERSION:
-        raise ValueError("not a version 1 tile set")
-    steps = []
-    for line in lines[1:]:
-        parts = line.split()
-        if parts and parts[0] == "S":
-            steps = [int(p) for p in parts[1:]]
-    return Frame(int(head[3]), int(head[4])), int(head[2]), steps
+def parse_route_map(data: bytes) -> dict:
+    (magic, route_id, lat, lon, mpp, _, ov_lat, ov_lon, ov_mm, ov_off, pack_off, size) = MAP_HEADER.unpack_from(data)
+    if magic != MAP_MAGIC or size != len(data):
+        raise ValueError("not a complete routemap.bin")
+    return dict(route_id=route_id, frame=Frame(lat, lon), mpp=mpp, overview_e6=(ov_lat, ov_lon),
+                overview_mpp=ov_mm / 1000, overview=data[ov_off:] if ov_off else None,
+                pack=data[pack_off:] if pack_off else None)
 
 
 # --- Style ----------------------------------------------------------------------
@@ -393,17 +447,19 @@ class GridIndex:
 
 # --- Rendering ------------------------------------------------------------------
 
-def render_tile(features: list[Feature], ids: list[int], mpp: float, col: int, row: int,
-                size: int = TILE_SIZE) -> bytes:
-    """One tile's pixels (a colour 0..63 per byte, row order)."""
+def render_image(features: list[Feature], ids: list[int], mpp: float, left: float, top: float,
+                 width: int, height: int) -> bytes:
+    """Pixels (a colour 0..63 per byte, row order) of the map pixels from (left, top) at mpp.
+
+    Map pixel (px, py) is centred on (px * mpp east, -py * mpp north) of the frame's origin.
+    """
     from PIL import Image, ImageDraw
 
-    img = Image.new("L", (size, size), BLACK)
+    img = Image.new("L", (width, height), BLACK)
     draw = ImageDraw.Draw(img)
-    ox, oy = col * size, row * size
 
     def to_px(points):
-        return [(x / mpp - ox, -y / mpp - oy) for x, y in points]
+        return [(x / mpp - left, -y / mpp - top) for x, y in points]
 
     for i in ids:
         f = features[i]
@@ -411,69 +467,75 @@ def render_tile(features: list[Feature], ids: list[int], mpp: float, col: int, r
         if mpp > style.max_mpp:
             continue
         if f.kind == "line":
-            width = max(style.min_px, round(style.width_m / mpp))
-            pts = to_px(f.lines[0])
-            draw.line(pts, fill=style.colour, width=width, joint="curve" if width > 2 else None)
+            line_width = max(style.min_px, round(style.width_m / mpp))
+            draw.line(to_px(f.lines[0]), fill=style.colour, width=line_width,
+                      joint="curve" if line_width > 2 else None)
         elif not f.holes:
             draw.polygon(to_px(f.lines[0]), fill=style.colour)
         else:
-            mask = Image.new("1", (size, size), 0)
+            mask = Image.new("1", (width, height), 0)
             mdraw = ImageDraw.Draw(mask)
             mdraw.polygon(to_px(f.lines[0]), fill=1)
             for hole in f.holes:
                 mdraw.polygon(to_px(hole), fill=0)
-            img.paste(style.colour, (0, 0, size, size), mask)
+            img.paste(style.colour, (0, 0, width, height), mask)
     return img.tobytes()
 
 
-def build(args) -> int:
-    min_lon, min_lat, max_lon, max_lat = args.bbox
-    if not (min_lon < max_lon and min_lat < max_lat):
-        sys.exit("bbox must be MIN_LON MIN_LAT MAX_LON MAX_LAT")
-    frame = Frame(round((min_lat + max_lat) / 2 * 1e6), round((min_lon + max_lon) / 2 * 1e6))
-    lo = frame.to_metres(min_lat, min_lon)
-    hi = frame.to_metres(max_lat, max_lon)
-    box_m = (lo[0], lo[1], hi[0], hi[1])
-    steps = sorted(int(s) for s in args.steps.split(","))
-    for s in steps:
-        if s not in ZOOM_METRES_PER_PIXEL:
-            sys.exit(f"step {s} is not one of the watch's {ZOOM_METRES_PER_PIXEL}")
+def render_tile(features: list[Feature], ids: list[int], mpp: float, col: int, row: int, size: int) -> bytes:
+    return render_image(features, ids, mpp, col * size, row * size, size, size)
 
+
+def build_route_map(features: list[Feature], route_id: int, frame: Frame,
+                    points_m: list[tuple[float, float]]) -> tuple[bytes, dict]:
+    """routemap.bin for a route, and some numbers about it."""
+    mpp, size = CLOSE_UP_MPP, ROUTE_TILE_SIZE
+    index = GridIndex(features, size * mpp)
+    tiles = {}
+    for col, row in sorted(corridor_tiles(points_m, mpp, size)):
+        box = (col * size * mpp - mpp, -(row + 1) * size * mpp - mpp, (col + 1) * size * mpp + mpp, -row * size * mpp + mpp)
+        pixels = render_tile(features, index.query(box), mpp, col, row, size)
+        if any(pixels):
+            tiles[(col, row)] = encode_tile(pixels, size, size)
+    pack = None
+    if tiles:
+        cols = range(min(c for c, _ in tiles), max(c for c, _ in tiles) + 1)
+        rows = range(min(r for _, r in tiles), max(r for _, r in tiles) + 1)
+        pack = encode_pack(tiles, cols, rows, size)
+
+    cx, cy, ov_mpp = whole_route_view(points_m)
+    ov_lat, ov_lon = frame.to_e6(cx, cy)
+    ov_mm = math.ceil(ov_mpp * 1000)
+    ov_mpp = ov_mm / 1000
+    cx, cy = frame.from_e6(ov_lat, ov_lon)   # draw at exactly what the watch will read back
+    left, top = cx / ov_mpp - SCREEN_CENTRE, -cy / ov_mpp - SCREEN_CENTRE
+    half = SCREEN_CENTRE * ov_mpp
+    ids = [i for i, f in enumerate(features) if _overlaps(f.bbox, (cx - half, cy - half, cx + half, cy + half))]
+    overview = encode_tile(render_image(features, ids, ov_mpp, left, top, SCREEN_SIZE, SCREEN_SIZE),
+                           SCREEN_SIZE, SCREEN_SIZE)
+    data = encode_route_map(route_id, frame, mpp, (ov_lat, ov_lon, ov_mm, overview), pack)
+    return data, dict(tiles=len(tiles), overview_mpp=ov_mpp, overview_bytes=len(overview))
+
+
+def route_command(args) -> int:
+    route_id, points_e6 = read_route(Path(args.route).read_text())
+    frame = Frame(*points_e6[0])
+    points_m = [frame.from_e6(lat, lon) for lat, lon in points_e6]
+    cx, cy, ov_mpp = whole_route_view(points_m)
+    reach = CORRIDOR_REACH_PX * CLOSE_UP_MPP + ROUTE_TILE_SIZE * CLOSE_UP_MPP
+    half = max(SCREEN_CENTRE * math.ceil(ov_mpp * 1000) / 1000, 0)
+    xs = [p[0] for p in points_m] + [cx - half, cx + half]
+    ys = [p[1] for p in points_m] + [cy - half, cy + half]
+    box = (min(xs) - reach, min(ys) - reach, max(xs) + reach, max(ys) + reach)
     pbf = Path(args.pbf) if args.pbf else fetch_geofabrik(args.geofabrik, Path(args.cache))
-    print(f"area {hi[0] - lo[0]:.0f} x {hi[1] - lo[1]:.0f} m, origin {frame.origin_lat_e6} {frame.origin_lon_e6}")
     t0 = time.monotonic()
-    features = load_features(pbf, frame, box_m)
+    features = load_features(pbf, frame, box)
     print(f"{len(features)} features from {pbf.name} in {time.monotonic() - t0:.1f} s")
-
-    out = Path(args.out)
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
-    total_tiles = total_bytes = 0
-    for mpp in steps:
-        t0 = time.monotonic()
-        index = GridIndex(features, TILE_SIZE * mpp)
-        cols, rows = tile_range(lo, hi, mpp)
-        tiles: dict[tuple[int, int], bytes] = {}
-        for col in cols:
-            for row in rows:
-                tile_box = (col * TILE_SIZE * mpp - mpp, -(row + 1) * TILE_SIZE * mpp - mpp,
-                            (col + 1) * TILE_SIZE * mpp + mpp, -row * TILE_SIZE * mpp + mpp)
-                ids = index.query(tile_box)
-                if not ids:
-                    continue
-                pixels = render_tile(features, ids, mpp, col, row)
-                if not any(pixels):
-                    continue   # all black: the watch draws black for a missing tile anyway
-                tiles[(col, row)] = encode_tile(pixels, TILE_SIZE, TILE_SIZE)
-        pack = encode_pack(tiles, cols, rows)
-        (out / pack_name(mpp)).write_bytes(pack)
-        print(f"{mpp:>2} m/px: {len(tiles):>5} of {len(cols) * len(rows):>5} tiles, "
-              f"{len(pack) / 1e6:6.2f} MB, {time.monotonic() - t0:5.1f} s")
-        total_tiles += len(tiles)
-        total_bytes += len(pack)
-    (out / SET_FILE).write_text(set_file_text(frame, steps))
-    print(f"total {total_tiles} tiles, {total_bytes / 1e6:.2f} MB in {out}")
+    t0 = time.monotonic()
+    data, info = build_route_map(features, route_id, frame, points_m)
+    Path(args.out).write_bytes(data)
+    print(f"route {route_id}: {info['tiles']} tiles, overview {info['overview_mpp']:.3f} m/px "
+          f"({info['overview_bytes']} B), {len(data) / 1024:.1f} KB in {time.monotonic() - t0:.1f} s -> {args.out}")
     return 0
 
 
@@ -493,77 +555,39 @@ def fetch_geofabrik(region: str | None, cache: Path) -> Path:
     return path
 
 
-# --- Preview and install ----------------------------------------------------------
+# --- Preview ----------------------------------------------------------------------
+
+def _rgb_image(width: int, height: int, pixels: bytes):
+    from PIL import Image
+    img = Image.new("RGB", (width, height))
+    img.putdata([tile_colour_to_rgb(c) for c in pixels])
+    return img
+
 
 def preview(args) -> int:
+    """The overview, and the close-up tiles around the route's first point, side by side."""
     from PIL import Image
 
-    root = Path(args.set)
-    frame, size, steps = parse_set_file((root / SET_FILE).read_text())
-    mpp = args.zoom
-    if mpp not in steps:
-        sys.exit(f"the set has steps {steps}")
-    if args.centre:
-        cx, cy = frame.to_metres(*args.centre)
-    else:
-        cx = cy = 0.0
-    half = args.size // 2
-    left, top = round(cx / mpp) - half, round(-cy / mpp) - half
-    img = Image.new("RGB", (args.size, args.size))
-    pack = (root / pack_name(mpp)).read_bytes()
-    for col in range(left // size, (left + args.size - 1) // size + 1):
-        for row in range(top // size, (top + args.size - 1) // size + 1):
-            record = pack_tile(pack, col, row)
-            if record is None:
-                continue
-            w, h, pixels = decode_tile(record)
-            rgb = Image.new("RGB", (w, h))
-            rgb.putdata([tile_colour_to_rgb(c) for c in pixels])
-            img.paste(rgb, (col * size - left, row * size - top))
-    img.save(args.png)
-    print(f"wrote {args.png}")
-    return 0
-
-
-def remove_apple_double(root: Path) -> int:
-    removed = 0
-    for dirpath, _, files in os.walk(root):
-        for name in files:
-            if name.startswith("._") or name == ".DS_Store":
-                os.remove(os.path.join(dirpath, name))
-                removed += 1
-    return removed
-
-
-def install(args) -> int:
-    src = Path(args.set)
-    parse_set_file((src / SET_FILE).read_text())   # refuse anything that is not a tile set
-    app = Path(args.watch) / WATCH_APP_DIR
-    if not app.is_dir():
-        sys.exit(f"{app} not found: is the watch mounted and the Navigate app installed?")
-    dest = app / TILE_DIR
-    if dest.exists():
-        print(f"replacing {dest}")
-        shutil.rmtree(dest)
-    dest.mkdir()
-    t0 = time.monotonic()
-    packs = sorted(src.glob("*.pack"))
-    # A few large files rather than thousands of small ones: the watch's exFAT volume, as macOS
-    # writes it over USB, was damaged by a copy of ~6,000 tile files (and their ._ companions).
-    # Plain copies (no metadata), set.txt last so a cut-short copy has no set file.
-    for path in packs:
-        shutil.copyfile(path, dest / path.name)
-    shutil.copyfile(src / SET_FILE, dest / SET_FILE)
-    # macOS also leaves ._ companions for the folders it touched, beside them.
-    removed = remove_apple_double(app)
-    stray = app.parent / ("._" + app.name)
-    if stray.exists():
-        stray.unlink()
-        removed += 1
-    os.sync()
-    size = sum(p.stat().st_size for p in packs)
-    print(f"copied {len(packs)} packs ({size / 1e6:.1f} MB) to {dest} in {time.monotonic() - t0:.1f} s"
-          + (f", removed {removed} macOS metadata files" if removed else ""))
+    m = parse_route_map(Path(args.map).read_bytes())
+    out = Image.new("RGB", (SCREEN_SIZE + 10 + args.size, max(SCREEN_SIZE, args.size)), (255, 255, 255))
+    if m["overview"] is not None:
+        w, h, pixels = decode_tile(m["overview"])
+        out.paste(_rgb_image(w, h, pixels), (0, 0))
+    if m["pack"] is not None:
+        pack = m["pack"]
+        _, size, _, col0, row0, cols, rows = PACK_HEADER.unpack_from(pack)
+        cx, cy = (m["frame"].from_e6(*args.centre_e6) if args.centre_e6 else (0.0, 0.0))
+        left, top = round(cx / m["mpp"]) - args.size // 2, round(-cy / m["mpp"]) - args.size // 2
+        close = Image.new("RGB", (args.size, args.size))
+        for col in range(left // size, (left + args.size - 1) // size + 1):
+            for row in range(top // size, (top + args.size - 1) // size + 1):
+                record = pack_tile(pack, col, row)
+                if record is not None:
+                    w, h, pixels = decode_tile(record)
+                    close.paste(_rgb_image(w, h, pixels), (col * size - left, row * size - top))
+        out.paste(close, (SCREEN_SIZE + 10, 0))
+    out.save(args.png)
+    print(f"route {m['route_id']}: overview {m['overview_mpp']} m/px; wrote {args.png}")
     return 0
 
 
@@ -571,31 +595,22 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    b = sub.add_parser("build", help="render a tile set for a bounding box")
-    src = b.add_mutually_exclusive_group(required=True)
-    src.add_argument("--pbf", help="OpenStreetMap extract (.osm.pbf) covering the box")
+    r = sub.add_parser("route", help="build routemap.bin for a route.txt")
+    src = r.add_mutually_exclusive_group(required=True)
+    src.add_argument("--pbf", help="OpenStreetMap extract (.osm.pbf) covering the route")
     src.add_argument("--geofabrik", metavar="REGION", help="download this Geofabrik extract, e.g. europe/monaco")
-    b.add_argument("--cache", default="build/osm", help="where downloaded extracts are kept")
-    # Separate numbers, not one comma-joined value: argparse takes "-108.6,45.6" for an option.
-    b.add_argument("--bbox", required=True, type=float, nargs=4,
-                   metavar=("MIN_LON", "MIN_LAT", "MAX_LON", "MAX_LAT"))
-    b.add_argument("--steps", default=",".join(str(s) for s in ZOOM_METRES_PER_PIXEL),
-                   help="metres per pixel, comma-separated (default: all of the watch's)")
-    b.add_argument("--out", required=True, help="output folder (replaced)")
-    b.set_defaults(func=build)
+    r.add_argument("--cache", default="build/osm", help="where downloaded extracts are kept")
+    r.add_argument("--route", required=True, help="the route.txt the map is for")
+    r.add_argument("--out", required=True, help="routemap.bin to write")
+    r.set_defaults(func=route_command)
 
-    v = sub.add_parser("preview", help="decode tiles around a point into a PNG")
-    v.add_argument("--set", required=True)
-    v.add_argument("--zoom", type=int, required=True, help="metres per pixel")
-    v.add_argument("--centre", type=float, nargs=2, metavar=("LAT", "LON"), help="default: the set's origin")
-    v.add_argument("--size", type=int, default=720)
+    v = sub.add_parser("preview", help="decode a routemap.bin into a PNG")
+    v.add_argument("--map", required=True)
+    v.add_argument("--centre-e6", type=int, nargs=2, metavar=("LAT", "LON"),
+                   help="close-up centre in microdegrees (default: the route's first point)")
+    v.add_argument("--size", type=int, default=480)
     v.add_argument("--png", required=True)
     v.set_defaults(func=preview)
-
-    i = sub.add_parser("install", help="copy a tile set to the watch over USB")
-    i.add_argument("--set", required=True)
-    i.add_argument("--watch", default="/Volumes/UNA WATCH", help="the watch's USB volume")
-    i.set_defaults(func=install)
 
     args = p.parse_args(argv)
     return args.func(args)
