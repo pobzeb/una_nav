@@ -19,7 +19,7 @@ import kotlin.math.sqrt
  * match, is looked up near you first: OpenRouteService's search (OpenStreetMap
  * names) and Android's own geocoder (Google's names, no key) within [NEAR_KM].
  * Nothing near: shorter forms of the name, then [WIDE_KM], then anywhere.
- * Results are nearest first.
+ * Results with more of the searched words come first, then the nearest.
  */
 class PlaceSearch(private val context: Context, private val ors: OrsClient) {
 
@@ -69,11 +69,16 @@ class PlaceSearch(private val context: Context, private val ors: OrsClient) {
         }
 
         /**
-         * Nearest first. A place within 150 m of an earlier one in [places] is the same place from
-         * another source and is dropped, so the first source's name wins (the geocoder's: Google's).
+         * Those with the most words of [text] first, nearest to [here] among equals. A place within
+         * 150 m of an earlier one in [places] is the same place from another source and is dropped,
+         * so the first source's name wins (the geocoder's: Google's).
          */
-        fun nearestFirst(places: List<Place>, here: LatLon): List<Place> =
-            withoutDuplicates(places).sortedBy { distanceKm(here, it.position) }
+        fun bestFirst(text: String, places: List<Place>, here: LatLon?): List<Place> {
+            val asked = words(text).toSet()
+            return withoutDuplicates(places).sortedWith(
+                compareByDescending<Place> { p -> words(p.label).toSet().count { it in asked } }
+                    .thenBy { p -> here?.let { distanceKm(it, p.position) } ?: 0.0 })
+        }
 
         /** [places] in order, less any within 150 m of an earlier one. */
         fun withoutDuplicates(places: List<Place>): List<Place> {
@@ -100,19 +105,19 @@ class PlaceSearch(private val context: Context, private val ors: OrsClient) {
             val exact = exactAddressMatches(text, anywhere, here)
             if (exact.isNotEmpty()) {
                 val rest = anywhere.filter { it !in exact }
-                return withoutDuplicates(exact + (if (here == null) rest else rest.sortedBy { distanceKm(here, it.position) }))
+                return withoutDuplicates(exact + bestFirst(text, rest, here))
             }
         }
-        if (here == null) return ors.search(text, null)
+        if (here == null) return bestFirst(text, ors.search(text, null), null)
         val near = geocoder(text, here, NEAR_KM) + ors.search(text, here, NEAR_KM)
-        if (near.isNotEmpty()) return nearestFirst(near, here)
+        if (near.isNotEmpty()) return bestFirst(text, near, here)
         for (q in shorterQueries(text)) {
             val r = ors.search(q, here, NEAR_KM)
-            if (r.isNotEmpty()) return nearestFirst(r, here)
+            if (r.isNotEmpty()) return bestFirst(text, r, here)
         }
         val wide = ors.search(text, here, WIDE_KM)
-        if (wide.isNotEmpty()) return nearestFirst(wide, here)
-        return nearestFirst(ors.search(text, here), here)
+        if (wide.isNotEmpty()) return bestFirst(text, wide, here)
+        return bestFirst(text, ors.search(text, here), here)
     }
 
     /**
