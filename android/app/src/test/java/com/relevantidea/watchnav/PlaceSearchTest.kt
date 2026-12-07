@@ -25,6 +25,30 @@ class PlaceSearchTest {
     }
 
     @Test
+    fun addressesStartWithAHouseNumber() {
+        assertEquals("1220" to "24th", PlaceSearch.addressKey("1220 S 24th St W, Riverside"))
+        assertEquals("42b" to "elm", PlaceSearch.addressKey("42B Elm Street"))
+        assertEquals(null, PlaceSearch.addressKey("Home Depot"))
+        assertEquals(null, PlaceSearch.addressKey("Walmart 55344"))
+        assertEquals(null, PlaceSearch.addressKey("1220"))
+    }
+
+    @Test
+    fun exactAddressFirstHoweverFar() {
+        val here = LatLon(45.756, -93.037)
+        val nearSimilar = Place("1200 S 24th St W, Riverside", LatLon(45.75, -93.04))
+        val farOtherTown = Place("1220 South 24th Street West, Lakeside", LatLon(46.87, -98.5))
+        val farExact = Place("1220 S 24th St W, Hilltown, ND", LatLon(46.80, -100.78))
+        val places = listOf(nearSimilar, farOtherTown, farExact)
+        assertEquals(listOf(farExact, farOtherTown),
+            PlaceSearch.exactAddressMatches("1220 S 24th St W, Hilltown", places, here))
+        // No town given: the nearest of the exact matches first.
+        assertEquals(listOf(farOtherTown, farExact),
+            PlaceSearch.exactAddressMatches("1220 24th", places, here))
+        assertEquals(emptyList<Place>(), PlaceSearch.exactAddressMatches("Home Depot", places, here))
+    }
+
+    @Test
     fun distances() {
         assertEquals(0.0, PlaceSearch.distanceKm(LatLon(1.0, 2.0), LatLon(1.0, 2.0)), 1e-9)
         assertEquals(111.2, PlaceSearch.distanceKm(LatLon(45.0, -92.5), LatLon(46.0, -92.5)), 0.1)
